@@ -1,0 +1,21 @@
+{
+  "id": "tcn",
+  "name": "TCN 学情",
+  "version": "0.1.0",
+  "api_version": "1",
+  "entry": "__init__.py",
+  "description": "在知拾内查看 TCN 认知诊断学情：综合掌握度、学科领域、知识薄弱点、知识脆弱点与先修预警，并支持把作答结果回传 TCN；在插件页内绑定 user_hash / API Key。",
+  "author": "陈勇搏",
+  "permissions": [
+    "ui_page",
+    "plugin_data"
+  ],
+  "features": [
+    "学情总览：综合掌握度、先修违反率 LVR、累计作答步数",
+    "学科领域：各领域掌握度与节点访问情况",
+    "知识薄弱点：低掌握度节点列表",
+    "知识脆弱点：高掌握度但前置薄弱的节点列表",
+    "先修预警：LVR 预警等级与先修偏序违反明细",
+    "作答回传：通过表单把 correct / incorrect 提交给 TCN 推理接口"
+  ]
+}
