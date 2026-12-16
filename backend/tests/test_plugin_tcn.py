@@ -15,13 +15,13 @@ from src.plugins import external
 from src.plugins.api import PluginAPI
 
 import official_plugins.tcn as tcn_plugin
-from official_plugins.tcn import cloud, views
+from official_plugins.tcn import cloud, tcn_sync, views
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent / "official_plugins" / "tcn"
 
 
 def _api(permissions: list[str] | None = None) -> PluginAPI:
-    api = PluginAPI("tcn", permissions=list(permissions or ["ui_page"]))
+    api = PluginAPI("tcn", permissions=list(permissions or ["ui_page", "events"]))
     tcn_plugin.register(api)
     return api
 
@@ -60,8 +60,8 @@ def test_manifest_is_valid_and_matches_plugin_id():
     assert manifest["id"] == "tcn" == tcn_plugin.PLUGIN["id"]
     assert manifest["entry"] == "__init__.py"
     assert manifest["author"] == "竹渐官方"
-    assert manifest["version"] == "0.2.2"
-    assert manifest["permissions"] == ["ui_page"]
+    assert manifest["version"] == "0.3.0"
+    assert manifest["permissions"] == ["ui_page", "events"]
     assert manifest["settings"] == []
 
 
@@ -73,6 +73,7 @@ def test_register_declares_expected_routes_and_pages():
     assert ("/vulnerabilities", "GET") in routes
     assert ("/lvr", "GET") in routes
     assert ("/selfcheck", "GET") in routes
+    assert ("/sync-status", "GET") in routes
     # 默认绑定后不再暴露手填 user_hash / API Key 的写接口
     assert not any(method == "POST" for _path, method in routes)
 
@@ -208,11 +209,13 @@ def test_selfcheck_returns_probe_result(monkeypatch):
     monkeypatch.setattr(
         cloud, "probe", lambda: {"ok": True, "mode": "zhixu-cloud", "logged_in": True, "domains": 2}
     )
+    monkeypatch.setattr(tcn_sync, "status_text", lambda: "已上报 0 条")
     assert _route(_api(), "/selfcheck")() == {
         "ok": True,
         "mode": "zhixu-cloud",
         "logged_in": True,
         "domains": 2,
+        "作答同步": "已上报 0 条",
     }
 
 
@@ -274,6 +277,75 @@ def test_detail_of_parses_str_and_list():
     assert cloud._detail_of(FakeResp({"detail": [{"msg": "字段缺失"}]})) == "字段缺失"
     assert cloud._detail_of(FakeResp(None, "<html>500</html>")) == "<html>500</html>"
     assert cloud._detail_of(FakeResp({"other": 1})) == ""
+
+
+
+
+# ---------------------------------------------------------------- 本地作答同步（tcn_sync）
+
+
+_NODES = [
+    {
+        "id": "higher_math:实数与极限",
+        "domain": "higher_math",
+        "node_name": "实数与极限",
+        "aliases": {tcn_sync._norm("实数与极限"), tcn_sync._norm("higher_math:实数与极限")},
+    },
+    {
+        "id": "math:集合与基本运算",
+        "domain": "math",
+        "node_name": "集合与基本运算",
+        "aliases": {
+            tcn_sync._norm("集合与基本运算"),
+            tcn_sync._norm("集合的概念与基本运算"),
+            tcn_sync._norm("math:集合与基本运算"),
+        },
+    },
+]
+
+
+def test_match_node_exact_and_alias():
+    node = tcn_sync.match_node(["实数与极限"], _NODES)
+    assert node and node["id"] == "higher_math:实数与极限"
+    # 题目标签写成展示名也能命中 id 后缀别名
+    node2 = tcn_sync.match_node(["集合的概念与基本运算"], _NODES)
+    assert node2 and node2["id"] == "math:集合与基本运算"
+
+
+def test_match_node_prefers_document_domain_and_returns_none_when_unknown():
+    node = tcn_sync.match_node(["集合与基本运算"], _NODES, preferred_domain="math")
+    assert node and node["domain"] == "math"
+    assert tcn_sync.match_node(["完全无关的标签"], _NODES) is None
+    assert tcn_sync.match_node([], _NODES) is None
+
+
+def test_answer_event_enqueues_only_gradable_statuses(monkeypatch):
+    monkeypatch.setattr(tcn_sync, "_ensure_worker", lambda api: None)
+    tcn_sync.reset_stats()
+    try:
+        tcn_sync.handle_answer_graded(None, {"question_id": "q1", "status": "correct", "session_id": "s1"})
+        tcn_sync.handle_answer_graded(None, {"question_id": "q2", "status": "pending"})
+        tcn_sync.handle_answer_graded(None, {"question_id": "", "status": "wrong"})
+        snap = tcn_sync.status_snapshot()
+        assert snap["queued"] == 1
+        assert snap["last_status"] == "correct"
+        # 清掉测试入队的任务，避免影响其它用例
+        while not tcn_sync._QUEUE.empty():
+            tcn_sync._QUEUE.get_nowait()
+            tcn_sync._QUEUE.task_done()
+    finally:
+        tcn_sync.reset_stats()
+
+
+def test_status_text_mentions_missing_api_key(monkeypatch):
+    tcn_sync.reset_stats()
+    monkeypatch.delenv("TCN_API_KEY", raising=False)
+    text = tcn_sync.status_text()
+    assert "已上报 0 条" in text
+    assert "未配置 TCN_API_KEY" in text
+    monkeypatch.setenv("TCN_API_KEY", "x")
+    assert "未配置 TCN_API_KEY" not in tcn_sync.status_text()
+    tcn_sync.reset_stats()
 
 
 # ---------------------------------------------------------------- 视图函数

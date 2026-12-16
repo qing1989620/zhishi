@@ -38,6 +38,21 @@
 - 本版**未做**：知识图谱可视化（需 C6）、手动点名作答回传（竹渐刷题交卷已由云端自动回传 TCN）、
   TCN 管理端接口（需控制台登录，不应放进客户端）。
 
+
+## 本地刷题自动同步 TCN（`tcn_sync.py`）
+
+订阅宿主 `answer.graded` 事件（manifest 声明 `events` 权限），后台线程处理、不阻塞判题：
+
+1. 只上报 `correct` / `wrong`（`partial`、`pending` 忽略）；
+2. 从当前账号本地库读 `global_questions.tags` 与题目所属资料；
+3. 用云端 `/api/v1/kt/skill-graph` 节点清单把 tags 映射为 TCN 节点 ID（精确匹配 id 后缀 / 展示名，再包含匹配，优先资料所属 `tcn_domain`）；
+4. `user_hash` 取云端 `/api/v1/kt/summary` 响应里的值；
+5. 读环境变量 `TCN_API_KEY`（必填，服务密钥）和 `TCN_BASE_URL`（默认 `http://47.82.118.95:8001`），直连 `POST /v1/user/predict`；成功后清插件读缓存；
+6. 本地直接运行时不需要改/部署任何云端服务；`TCN_API_KEY` 只从环境变量读取，不写日志、不入库、不进 git。
+
+无法映射的情况（例如 OCR 题库 `tags` 为空、毛概等不在 TCN 图谱内的学科）记为 `skipped_no_node`，不会伪造节点写入。
+排障接口：`GET /api/v1/plugins/tcn/sync-status`（queued / synced / skipped_no_node / failed / last_error）。
+
 ## 打包与安装
 
 ```bash

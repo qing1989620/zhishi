@@ -199,6 +199,16 @@ def fetch_lvr_alert(limit: int = 10) -> dict:
     return _cloud_get("/api/v1/kt/lvr-alert", {"limit": int(limit)})
 
 
+def fetch_skill_graph() -> dict:
+    """TCN 学科图谱节点清单（用于把本地题目 tags 映射到 TCN 节点）。"""
+    return _cloud_get("/api/v1/kt/skill-graph")
+
+
+def fetch_documents() -> dict:
+    """当前用户的云端资料列表（用于读取资料的 tcn_domain）。"""
+    return _cloud_get("/api/v1/kb/documents", {"page": 1, "limit": 100})
+
+
 def _friendly_hint(message: str) -> str:
     """把内部错误翻译成终端用户看得懂的一句话（不带地址、HTTP 码等技术细节）。"""
     text = str(message or "")

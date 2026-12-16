@@ -18,15 +18,15 @@ from __future__ import annotations
 
 from src.core.errors import AppError
 
-from . import cloud, views
+from . import cloud, tcn_sync, views
 from .pages import PLUGIN_ID, register_pages
 
 PLUGIN = {
     "id": PLUGIN_ID,
     "name": "TCN 学情",
     "description": (
-        "登录竹渐账号后直接查看你的 TCN 认知诊断学情：总览、学科领域、知识薄弱点、"
-        "知识脆弱点与先修预警，无需手动绑定 user_hash 或 API Key"
+        "登录竹渐账号即可查看你的 TCN 认知诊断学情：总览、学科领域、知识薄弱点、"
+        "知识脆弱点与先修预警；本地刷题的作答会自动同步到 TCN"
     ),
     "default_enabled": True,
 }
@@ -89,11 +89,26 @@ def register(api) -> None:
         return views.lvr_view(raw)
 
     def selfcheck() -> dict:
-        """自检：不抛异常，始终返回结构化信息给按钮展示。"""
+        """自检：不抛异常，始终返回面向用户的中文状态。"""
         result = cloud.probe()
         if result.get("error"):
             _log_warning(api, str(result.get("error")))
+        try:
+            result["作答同步"] = tcn_sync.status_text()
+        except Exception:  # noqa: BLE001
+            pass
         return result
+
+    def sync_status() -> dict:
+        """本地作答上报队列状态（排障/测试用）。"""
+        return tcn_sync.status_snapshot()
+
+    def on_answer_graded(payload: dict) -> None:
+        """本地判题完成 → 入队，由后台线程写入 TCN（不阻塞答题）。"""
+        try:
+            tcn_sync.handle_answer_graded(api, payload)
+        except Exception as exc:  # noqa: BLE001 - 事件处理不能影响答题
+            _log_warning(api, f"处理 answer.graded 失败：{exc}")
 
     # 路由必须在 register() 内同步注册完（C2 动态组件加载期守卫要求）。
     api.route("/summary", summary, methods=("GET",))
@@ -101,5 +116,9 @@ def register(api) -> None:
     api.route("/vulnerabilities", vulnerabilities, methods=("GET",))
     api.route("/lvr", lvr, methods=("GET",))
     api.route("/selfcheck", selfcheck, methods=("GET",))
+    api.route("/sync-status", sync_status, methods=("GET",))
+
+    # 订阅本地判题事件：本地刷题 → TCN predict（需要 manifest 的 events 权限）
+    api.on_event("answer.graded", on_answer_graded)
 
     register_pages(api)
