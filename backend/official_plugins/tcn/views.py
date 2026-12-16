@@ -17,6 +17,7 @@ _MAX_BADGE = 40
 
 _LVR_LEVEL_LABELS = {
     "none": "无违反（none）",
+    "normal": "正常（normal）",
     "low": "轻度（low）",
     "medium": "中度（medium）",
     "high": "严重（high）",
