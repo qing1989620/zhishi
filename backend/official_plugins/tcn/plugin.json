@@ -5,7 +5,7 @@
   "api_version": "1",
   "entry": "__init__.py",
   "description": "在知拾内查看 TCN 认知诊断学情：综合掌握度、学科领域、知识薄弱点、知识脆弱点与先修预警，并支持把作答结果回传 TCN；在插件页内绑定 user_hash / API Key。",
-  "author": "陈勇搏",
+  "author": "竹渐官方",
   "permissions": [
     "ui_page",
     "plugin_data"
