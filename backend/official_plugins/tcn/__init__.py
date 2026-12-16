@@ -61,12 +61,12 @@ def register(api) -> None:
     # ---- 只读接口：C2 动态数据源（全部从当前登录账号的云端 KT 接口取数）----
 
     def summary() -> dict:
-        return views.summary_view(_run(api, cloud.fetch_summary))
+        return views.summary_view(_run(api, cloud.read_summary))
 
     def gaps() -> dict:
         # 空画像时云端 /kt/gaps 仍会返回全图默认 0.5 掌握度的 1116 个节点（不是真的薄弱点）；
         # 先看 summary 有没有 TCN 记录，没有就返回空列表 + 明确提示。
-        summary_view = views.summary_view(_run(api, cloud.fetch_summary))
+        summary_view = views.summary_view(_run(api, cloud.read_summary))
         if not summary_view.get("has_records"):
             return {
                 "ok": True,
@@ -77,15 +77,15 @@ def register(api) -> None:
                 "threshold_text": "—",
                 "computed_at": "",
             }
-        raw = _run(api, lambda: cloud.fetch_gaps(limit=_LIST_LIMIT, threshold=0.6))
+        raw = _run(api, lambda: cloud.read_gaps(limit=_LIST_LIMIT, threshold=0.6))
         return views.gaps_view(raw)
 
     def vulnerabilities() -> dict:
-        raw = _run(api, lambda: cloud.fetch_vulnerabilities(limit=_LIST_LIMIT))
+        raw = _run(api, lambda: cloud.read_vulnerabilities(limit=_LIST_LIMIT))
         return views.vulnerabilities_view(raw)
 
     def lvr() -> dict:
-        raw = _run(api, lambda: cloud.fetch_lvr_alert(limit=_LVR_LIMIT))
+        raw = _run(api, lambda: cloud.read_lvr_alert(limit=_LVR_LIMIT))
         return views.lvr_view(raw)
 
     def selfcheck() -> dict:

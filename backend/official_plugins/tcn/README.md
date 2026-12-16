@@ -41,6 +41,8 @@
 
 ## 本地刷题自动同步 TCN（`tcn_sync.py`）
 
+> 配置了 `TCN_API_KEY` 时读接口也直连 TCN（避免云端 `/kt/summary` 对已写入学情返回 `overall_mastery: null` / 领域掌握度 0 的代理偏差）；未配置 Key 时读接口仍走云端 KT 代理。
+
 订阅宿主 `answer.graded` 事件（manifest 声明 `events` 权限），后台线程处理、不阻塞判题：
 
 1. 只上报 `correct` / `wrong`（`partial`、`pending` 忽略）；

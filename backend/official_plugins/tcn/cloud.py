@@ -42,6 +42,8 @@ _CACHE_LOCK = threading.Lock()
 def clear_cache() -> None:
     with _CACHE_LOCK:
         _CACHE.clear()
+    with _DIRECT_CACHE_LOCK:
+        _DIRECT_CACHE.clear()
 
 
 def _cache_get(key: tuple[str, tuple, str]) -> dict | None:
@@ -267,7 +269,7 @@ def probe() -> dict:
         }
 
     try:
-        data = fetch_summary()
+        data = read_summary()
     except CloudError as exc:
         return {"登录状态": "已登录", "TCN 服务": "暂不可用", "提示": _friendly_hint(str(exc))}
 
@@ -276,3 +278,148 @@ def probe() -> dict:
         "TCN 服务": "连接正常",
         "学情概览": _overview_text(data),
     }
+
+
+# ---------------------------------------------------------------- 直连 TCN 读取（本地配置了 TCN_API_KEY 时优先）
+#
+# 云端 /api/v1/kt/summary 对已写入 TCN 的账号会把 overall_mastery 置 null、各领域
+# mastery_avg 置 0（实测 2026-12-16），与 TCN 原生返回不一致。本地已经持有
+# TCN_API_KEY，于是读也直接走 TCN；拿不到 user_hash / Key 时回退云端代理。
+
+_DIRECT_CACHE_TTL = 10.0
+_DIRECT_CACHE: dict[tuple[str, tuple, str], tuple[float, dict]] = {}
+_DIRECT_CACHE_LOCK = threading.Lock()
+
+
+def tcn_direct_enabled() -> bool:
+    import os
+
+    return bool(os.environ.get("TCN_API_KEY", "").strip())
+
+
+def _tcn_base_url() -> str:
+    import os
+
+    return (os.environ.get("TCN_BASE_URL") or "http://47.82.118.95:8001").rstrip("/")
+
+
+def _tcn_get(path: str, params: dict[str, Any] | None = None, *, user_hash: str) -> dict:
+    import json
+    import os
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    api_key = os.environ.get("TCN_API_KEY", "").strip()
+    if not api_key:
+        raise CloudError("未配置 TCN_API_KEY，无法直接读取 TCN")
+    cache_key = (path, tuple(sorted((params or {}).items())), user_hash)
+    now = time.monotonic()
+    with _DIRECT_CACHE_LOCK:
+        hit = _DIRECT_CACHE.get(cache_key)
+        if hit and hit[0] > now:
+            return dict(hit[1])
+
+    url = _tcn_base_url() + path
+    if params:
+        pairs = [(str(k), str(v)) for k, v in params.items() if v is not None and not isinstance(v, bool)]
+        if pairs:
+            url += "?" + urllib.parse.urlencode(pairs)
+    request = urllib.request.Request(
+        url,
+        headers={"X-Api-Key": api_key, "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=_REQUEST_TIMEOUT) as resp:
+            raw = resp.read(512 * 1024 + 1)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            body = exc.read(2048).decode("utf-8", errors="replace")
+            try:
+                detail = str(json.loads(body).get("detail") or "")[:160]
+            except ValueError:
+                detail = body[:160]
+        except Exception:  # noqa: BLE001
+            pass
+        suffix = f"：{detail}" if detail else ""
+        raise CloudError(f"TCN 服务返回异常（HTTP {exc.code}）{suffix}") from exc
+    except Exception as exc:  # noqa: BLE001
+        raise CloudError(f"无法连接 TCN 服务（{_tcn_base_url()}）：{exc}") from exc
+    if len(raw) > 512 * 1024:
+        raise CloudError("TCN 返回内容过大，已中止读取")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise CloudError("TCN 返回了非 JSON 响应") from exc
+    if not isinstance(data, dict):
+        raise CloudError("TCN 返回结构异常（应为 JSON 对象）")
+    with _DIRECT_CACHE_LOCK:
+        if len(_DIRECT_CACHE) > 64:
+            _DIRECT_CACHE.clear()
+        _DIRECT_CACHE[cache_key] = (time.monotonic() + _DIRECT_CACHE_TTL, dict(data))
+    return data
+
+
+def _user_hash_for_direct() -> str:
+    """从云端 KT summary 里取当前登录账号的 TCN user_hash（与写入共用）。"""
+    summary = fetch_summary()
+    value = str(summary.get("user_hash") or "").strip()
+    if not value:
+        raise CloudError("云端 summary 未返回 user_hash，无法读取 TCN 学情")
+    return value
+
+
+def read_summary() -> dict:
+    if tcn_direct_enabled():
+        import urllib.parse
+
+        user_hash = _user_hash_for_direct()
+        return _tcn_get(f"/v1/user/summary/{urllib.parse.quote(user_hash, safe='')}", user_hash=user_hash)
+    return fetch_summary()
+
+
+def read_gaps(limit: int = 50, threshold: float = 0.6) -> dict:
+    if tcn_direct_enabled():
+        import urllib.parse
+
+        user_hash = _user_hash_for_direct()
+        return _tcn_get(
+            f"/v1/user/gaps/{urllib.parse.quote(user_hash, safe='')}",
+            {"limit": int(limit), "threshold": threshold},
+            user_hash=user_hash,
+        )
+    return fetch_gaps(limit=limit, threshold=threshold)
+
+
+def read_vulnerabilities(limit: int = 50) -> dict:
+    if tcn_direct_enabled():
+        import urllib.parse
+
+        user_hash = _user_hash_for_direct()
+        return _tcn_get(
+            f"/v1/user/vulnerabilities/{urllib.parse.quote(user_hash, safe='')}",
+            {"limit": int(limit)},
+            user_hash=user_hash,
+        )
+    return fetch_vulnerabilities(limit=limit)
+
+
+def read_lvr_alert(limit: int = 10) -> dict:
+    if tcn_direct_enabled():
+        import urllib.parse
+
+        user_hash = _user_hash_for_direct()
+        return _tcn_get(
+            f"/v1/user/lvr_alert/{urllib.parse.quote(user_hash, safe='')}",
+            {"limit": int(limit)},
+            user_hash=user_hash,
+        )
+    return fetch_lvr_alert(limit=limit)
+
+
+def clear_all_caches() -> None:
+    clear_cache()
+    with _DIRECT_CACHE_LOCK:
+        _DIRECT_CACHE.clear()

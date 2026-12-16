@@ -60,7 +60,7 @@ def test_manifest_is_valid_and_matches_plugin_id():
     assert manifest["id"] == "tcn" == tcn_plugin.PLUGIN["id"]
     assert manifest["entry"] == "__init__.py"
     assert manifest["author"] == "竹渐官方"
-    assert manifest["version"] == "0.3.0"
+    assert manifest["version"] == "0.3.1"
     assert manifest["permissions"] == ["ui_page", "events"]
     assert manifest["settings"] == []
 

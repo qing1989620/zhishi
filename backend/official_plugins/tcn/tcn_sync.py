@@ -158,8 +158,12 @@ def _doc_domains() -> dict[str, str]:
 
 
 def match_node(tags: list[str], nodes: list[dict], preferred_domain: str = "") -> dict | None:
-    """把题目 tags 匹配到 TCN 节点；优先精确命中、再包含匹配，优先资料所属域。"""
-    candidates: list[tuple[int, int, int, str, dict]] = []
+    """把题目 tags 匹配到 TCN 节点。
+
+    排序：精确命中 > 包含匹配的覆盖度（更具体的 tag 优先，避免「极限」把
+    「等价无穷小」比下去）> tag 长度 > 资料所属域 > 节点名短 > 节点 id。
+    """
+    candidates: list[tuple[int, float, int, int, int, str, dict]] = []
     for tag in tags:
         nt = _norm(tag)
         if len(nt) < 2:
@@ -167,27 +171,43 @@ def match_node(tags: list[str], nodes: list[dict], preferred_domain: str = "") -
         for node in nodes:
             aliases = node["aliases"]
             if nt in aliases:
-                candidates.append((0, 0, len(node["node_name"]), node["id"], node))
+                candidates.append((0, -1.0, -len(nt), 0, len(node["node_name"]), node["id"], node))
                 continue
             for alias in aliases:
                 if len(alias) < 2:
                     continue
-                if nt in alias or alias in nt:
-                    diff = abs(len(alias) - len(nt))
-                    candidates.append((1, diff, len(node["node_name"]), node["id"], node))
-                    break
+                if nt in alias:
+                    coverage = len(nt) / len(alias)
+                elif alias in nt:
+                    coverage = len(alias) / len(nt)
+                else:
+                    continue
+                candidates.append(
+                    (
+                        1,
+                        -coverage,
+                        -len(nt),
+                        abs(len(alias) - len(nt)),
+                        len(node["node_name"]),
+                        node["id"],
+                        node,
+                    )
+                )
+                break
     if not candidates:
         return None
     candidates.sort(
         key=lambda row: (
             row[0],
-            0 if (preferred_domain and row[4]["domain"] == preferred_domain) else 1,
             row[1],
             row[2],
             row[3],
+            0 if (preferred_domain and row[6]["domain"] == preferred_domain) else 1,
+            row[4],
+            row[5],
         )
     )
-    return candidates[0][4]
+    return candidates[0][6]
 
 
 # ---------------------------------------------------------------- 本地题目读取
