@@ -60,7 +60,7 @@ def test_manifest_is_valid_and_matches_plugin_id():
     assert manifest["id"] == "tcn" == tcn_plugin.PLUGIN["id"]
     assert manifest["entry"] == "__init__.py"
     assert manifest["author"] == "竹渐官方"
-    assert manifest["version"] == "0.2.1"
+    assert manifest["version"] == "0.2.2"
     assert manifest["permissions"] == ["ui_page"]
     assert manifest["settings"] == []
 
@@ -150,12 +150,35 @@ def test_gaps_route_passes_limit_and_threshold(monkeypatch):
             ],
         }
 
+    monkeypatch.setattr(cloud, "fetch_summary", lambda: _summary_payload())
     monkeypatch.setattr(cloud, "fetch_gaps", fake_gaps)
     out = _route(_api(), "/gaps")()
     assert seen == {"limit": 50, "threshold": 0.6}
     assert out["total_text"] == "1"
     assert out["items"][0]["title"] == "集合与基本运算"
     assert out["items"][0]["badge"] == "45.0%"
+
+
+def test_gaps_route_hides_default_nodes_when_profile_is_empty(monkeypatch):
+    def fail_gaps(**kwargs):  # pragma: no cover - 空画像不应再请求 gaps
+        raise AssertionError("空画像不应调用 fetch_gaps")
+
+    monkeypatch.setattr(
+        cloud,
+        "fetch_summary",
+        lambda: {
+            "user_hash": "abc",
+            "total_steps": 0,
+            "overall_mastery": None,
+            "global_lvr": 0.0,
+            "lvr_level": "normal",
+            "domain_summary": [],
+        },
+    )
+    monkeypatch.setattr(cloud, "fetch_gaps", fail_gaps)
+    out = _route(_api(), "/gaps")()
+    assert out["items"] == []
+    assert out["total_text"] == "暂无记录"
 
 
 def test_cloud_error_maps_to_502_with_readable_message(monkeypatch):
@@ -256,13 +279,18 @@ def test_detail_of_parses_str_and_list():
 # ---------------------------------------------------------------- 视图函数
 
 
-def test_summary_view_tolerates_bad_values():
+def test_summary_view_marks_empty_profile_as_no_records():
     out = views.summary_view({"overall_mastery": None, "domain_summary": "x", "total_steps": True})
-    assert out["overall_mastery_pct"] == "—"
+    assert out["has_records"] is False
+    assert out["overall_mastery_pct"] == "暂无记录"
     assert out["global_lvr_text"] == "—"
-    assert out["total_steps_text"] == "—"
+    assert out["total_steps_text"] == "0"
     assert out["domains"] == []
-    assert views.summary_view(None)["ok"] is True
+    assert views.summary_view(None)["has_records"] is False
+    # 有记录后恢复正常数值展示
+    with_data = views.summary_view(_summary_payload())
+    assert with_data["has_records"] is True
+    assert with_data["overall_mastery_pct"] == "71.2%"
 
 
 def test_vulnerabilities_view_lists_weak_prerequisites():

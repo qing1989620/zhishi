@@ -23,10 +23,45 @@
 
 from __future__ import annotations
 
+import hashlib
+import threading
+import time
 from typing import Any
 
 #: 动态组件前端总超时 8 秒；这里留 1.5 秒余量把上游超时翻译成可读错误。
 _REQUEST_TIMEOUT = 6.5
+
+#: 同一页多个 stat/list 会并发请求同一个接口（如总览 3 个组件都打 /summary）。
+#: 给只读结果做 10 秒短缓存，避免一页打 3 次云端。插件没有写操作，短缓存不会遮挡
+#: 用户在其他端新产生的作答（最多延迟 10 秒）。
+_CACHE_TTL = 10.0
+_CACHE: dict[tuple[str, tuple, str], tuple[float, dict]] = {}
+_CACHE_LOCK = threading.Lock()
+
+
+def clear_cache() -> None:
+    with _CACHE_LOCK:
+        _CACHE.clear()
+
+
+def _cache_get(key: tuple[str, tuple, str]) -> dict | None:
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if not hit:
+            return None
+        expires_at, value = hit
+        if expires_at < now:
+            _CACHE.pop(key, None)
+            return None
+        return dict(value)
+
+
+def _cache_set(key: tuple[str, tuple, str], value: dict) -> None:
+    with _CACHE_LOCK:
+        if len(_CACHE) > 64:
+            _CACHE.clear()
+        _CACHE[key] = (time.monotonic() + _CACHE_TTL, dict(value))
 
 
 class CloudError(RuntimeError):
@@ -111,6 +146,12 @@ def _cloud_get(path: str, params: dict[str, Any] | None = None) -> dict:
     if not token:
         raise CloudError("尚未登录竹渐账号：请先用竹渐账号登录，登录后即可直接查看 TCN 学情")
 
+    token_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+    cache_key = (path, tuple(sorted((params or {}).items())), token_digest)
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
+
     url = base + path
     try:
         with httpx.Client(timeout=_REQUEST_TIMEOUT, follow_redirects=True) as client:
@@ -135,6 +176,7 @@ def _cloud_get(path: str, params: dict[str, Any] | None = None) -> dict:
         raise CloudError("竹渐云端返回了非 JSON 响应") from exc
     if not isinstance(payload, dict):
         raise CloudError("竹渐云端返回结构异常（应为 JSON 对象）")
+    _cache_set(cache_key, payload)
     return payload
 
 

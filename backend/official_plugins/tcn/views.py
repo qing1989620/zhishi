@@ -132,8 +132,32 @@ def summary_view(raw: Any) -> dict:
             }
         )
 
+    steps = _as_int(data.get("total_steps"))
+    mastery = _as_float(data.get("overall_mastery"))
+    # TCN 画像是否有记录：没有作答步数、没有领域汇总、也没有综合掌握度时视为空画像。
+    # 空画像下后端会返回 overall_mastery=null / LVR=0 / steps=0，直接展示 0 会误导用户。
+    has_records = bool(domains) or (steps is not None and steps > 0) or mastery is not None
+    if not has_records:
+        return {
+            "ok": True,
+            "has_records": False,
+            "user_hash": clean_text(data.get("user_hash"), 120),
+            "overall_mastery_pct": "暂无记录",
+            "global_lvr_text": "—",
+            "total_steps_text": "0",
+            "lvr_level": clean_text(data.get("lvr_level"), _MAX_BADGE),
+            "lvr_level_text": lvr_level_label(data.get("lvr_level")),
+            "last_active_node": "—",
+            "domain_count_text": "0",
+            "domains": [],
+            "computed_at": clean_text(data.get("computed_at"), 64),
+            "diagnosis_version": clean_text(data.get("diagnosis_version"), 32),
+            "graph_version": _as_int(data.get("graph_version")),
+        }
+
     return {
         "ok": True,
+        "has_records": True,
         "user_hash": clean_text(data.get("user_hash"), 120),
         "overall_mastery_pct": _pct(data.get("overall_mastery")),
         "global_lvr_text": _num(data.get("global_lvr"), 3),

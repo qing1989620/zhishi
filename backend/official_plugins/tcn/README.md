@@ -20,7 +20,7 @@
 
 - 登录态：本地后端 `zhixu_accounts` 表里的 `access_token`（`src.services.sync._access_token`）；
 - 云端地址：`config.zhixu_base_url`（`config.yml` 的 `zhixu.base_url`，测试服 `http://111.231.255.88:8769`）；
-- 调用：`httpx.Client` 带 `Authorization: Bearer <token>` 请求 `/api/v1/kt/*`，超时 6.5s；
+- 调用：`httpx.Client` 带 `Authorization: Bearer <token>` 请求 `/api/v1/kt/*`，超时 6.5s；只读结果有 10 秒内存短缓存（同页 3 个 stat 只打一次云端）；
 - 云端 zhixu 用该账号的 `user_hash` + 服务端 `TCN_API_KEY` 去请求 TCN，返回与 TCN 文档同构的响应；
 - 因此 `TCN_API_KEY` 不需要也不应该下发到客户端；`GET /v1/user/*` 的 `X-Api-Key` 口径由 zhixu 服务端负责。
 
@@ -30,6 +30,7 @@
 
 ## 错误与降级
 
+- 空画像（`total_steps=0`、无领域汇总）→ 总览显示「暂无记录」并说明 TCN 仅覆盖高数/数学/物理/离散数学且需云端收到作答；薄弱点页不展示云端 `/kt/gaps` 对空画像返回的全图默认节点；
 - 未登录 / 登录失效 / 云端 4xx/5xx / 超时 / 连不上 → 插件路由返回 `502`（`TCN_CLOUD_UNAVAILABLE`），
   卡片/列表显示错误态与重试；`selfcheck` 按钮始终返回 200 JSON，但只给用户看中文状态
   （登录状态 / TCN 服务 / 学情概览或提示），不暴露 `zhixu_base_url`、HTTP 码、`user_hash` 等内部字段；

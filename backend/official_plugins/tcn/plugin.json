@@ -1,7 +1,7 @@
 {
   "id": "tcn",
   "name": "TCN 学情",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "api_version": "1",
   "entry": "__init__.py",
   "description": "登录竹渐账号后即可查看你的 TCN 认知诊断学情：总览、学科领域、知识薄弱点、知识脆弱点与先修预警。",
