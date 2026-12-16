@@ -60,7 +60,7 @@ def test_manifest_is_valid_and_matches_plugin_id():
     assert manifest["id"] == "tcn" == tcn_plugin.PLUGIN["id"]
     assert manifest["entry"] == "__init__.py"
     assert manifest["author"] == "竹渐官方"
-    assert manifest["version"] == "0.2.0"
+    assert manifest["version"] == "0.2.1"
     assert manifest["permissions"] == ["ui_page"]
     assert manifest["settings"] == []
 
@@ -196,16 +196,35 @@ def test_selfcheck_returns_probe_result(monkeypatch):
 # ---------------------------------------------------------------- cloud 纯逻辑
 
 
-def test_load_bridge_failure_is_reported_by_probe(monkeypatch):
+def test_probe_returns_only_user_facing_fields(monkeypatch):
     def boom():
         raise cloud.CloudUnavailable("沙箱不可用")
 
     monkeypatch.setattr(cloud, "_load_bridge", boom)
     out = cloud.probe()
-    assert out["ok"] is False
-    assert out["mode"] == "zhixu-cloud"
-    assert out["logged_in"] is False
-    assert "沙箱不可用" in out["error"]
+    assert set(out) == {"登录状态", "TCN 服务", "提示"}
+    assert out["登录状态"] == "无法读取"
+    # 不向用户暴露内部字段 / 英文键
+    for forbidden in ("mode", "zhixu_base_url", "logged_in", "zhixu-cloud", "沙箱"):
+        assert forbidden not in str(out)
+
+
+def test_friendly_hint_maps_internal_errors():
+    assert "登录" in cloud._friendly_hint("竹渐登录已失效，请重新登录竹渐账号后重试（HTTP 401）")
+    assert "登录" in cloud._friendly_hint("尚未登录竹渐账号：请先用竹渐账号登录")
+    assert "TCN 学习档案" in cloud._friendly_hint("TCN 用户哈希未初始化，请检查 User 模型迁移")
+    assert "超时" in cloud._friendly_hint("请求竹渐云端超时（>6.5s），请稍后重试")
+    assert "TCN 服务暂时不可用" in cloud._friendly_hint("竹渐云端 TCN 服务暂不可用（HTTP 503）")
+    assert "网络" in cloud._friendly_hint("无法连接竹渐云端服务（http://x）")
+    assert "暂时不可用" in cloud._friendly_hint("random internal error")
+
+
+def test_overview_text_for_new_and_existing_users():
+    assert "还没有" in cloud._overview_text({"domain_summary": [], "total_steps": 0})
+    text = cloud._overview_text(
+        {"domain_summary": [{"domain": "math"}], "total_steps": 12, "overall_mastery": 0.712}
+    )
+    assert "1 个学科领域" in text and "12 步" in text and "71.2%" in text
 
 
 def test_format_http_error_mentions_common_codes():

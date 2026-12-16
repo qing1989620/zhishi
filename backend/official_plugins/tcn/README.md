@@ -31,8 +31,8 @@
 ## 错误与降级
 
 - 未登录 / 登录失效 / 云端 4xx/5xx / 超时 / 连不上 → 插件路由返回 `502`（`TCN_CLOUD_UNAVAILABLE`），
-  卡片/列表显示错误态与重试；`selfcheck` 按钮始终返回 200 JSON，展示 `zhixu_base_url`、`logged_in`
-  以及一次 summary 探测结果；
+  卡片/列表显示错误态与重试；`selfcheck` 按钮始终返回 200 JSON，但只给用户看中文状态
+  （登录状态 / TCN 服务 / 学情概览或提示），不暴露 `zhixu_base_url`、HTTP 码、`user_hash` 等内部字段；
 - 错误写入插件日志（`GET /api/v1/system/plugins/tcn/logs`）；
 - 本版**未做**：知识图谱可视化（需 C6）、手动点名作答回传（竹渐刷题交卷已由云端自动回传 TCN）、
   TCN 管理端接口（需控制台登录，不应放进客户端）。

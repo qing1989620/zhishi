@@ -157,17 +157,49 @@ def fetch_lvr_alert(limit: int = 10) -> dict:
     return _cloud_get("/api/v1/kt/lvr-alert", {"limit": int(limit)})
 
 
-def probe() -> dict:
-    """自检：返回当前登录态、云端地址与一次 summary 探测结果（不抛异常）。"""
-    result: dict[str, Any] = {"mode": "zhixu-cloud", "zhixu_base_url": "", "logged_in": False}
-    try:
-        config, SessionLocal, _access_token, _httpx = _load_bridge()
-    except CloudUnavailable as exc:
-        result.update({"ok": False, "error": str(exc)})
-        return result
+def _friendly_hint(message: str) -> str:
+    """把内部错误翻译成终端用户看得懂的一句话（不带地址、HTTP 码等技术细节）。"""
+    text = str(message or "")
+    if "失效" in text or "重新登录" in text:
+        return "竹渐登录已失效，请重新登录后再试"
+    if "未登录" in text:
+        return "请先用竹渐账号登录后再试"
+    if "user_hash" in text or "用户哈希" in text:
+        return "账号的 TCN 学习档案还没准备好，先完成一次学习或答题后再来看"
+    if "超时" in text:
+        return "云端响应超时，请稍后重试"
+    if "引擎不可达" in text or "TCN 服务暂不可用" in text:
+        return "TCN 服务暂时不可用，请稍后重试"
+    if "无法连接" in text or "连不上" in text:
+        return "网络异常，暂时连不上竹渐云端，请检查网络后重试"
+    return "云端服务暂时不可用，请稍后重试"
 
-    base = str(getattr(config, "zhixu_base_url", "") or "").rstrip("/")
-    result["zhixu_base_url"] = base or "（未配置）"
+
+def _overview_text(data: dict) -> str:
+    domains = data.get("domain_summary")
+    domain_count = len(domains) if isinstance(domains, list) else 0
+    steps_raw = data.get("total_steps")
+    steps = steps_raw if isinstance(steps_raw, int) and not isinstance(steps_raw, bool) else 0
+    mastery = data.get("overall_mastery")
+    if domain_count == 0 and steps <= 0:
+        return "当前账号还没有 TCN 学习记录，开始学习或答题后会自动生成"
+    parts = [f"已覆盖 {domain_count} 个学科领域", f"累计作答 {steps} 步"]
+    if isinstance(mastery, (int, float)) and not isinstance(mastery, bool):
+        parts.append(f"综合掌握度 {mastery * 100:.1f}%")
+    return "，".join(parts)
+
+
+def probe() -> dict:
+    """页面上的「检查登录与 TCN 连接」：只返回面向用户的中文状态，不暴露内部字段。"""
+    try:
+        _config, SessionLocal, _access_token, _httpx = _load_bridge()
+    except CloudUnavailable:
+        return {
+            "登录状态": "无法读取",
+            "TCN 服务": "不可用",
+            "提示": "当前插件未以官方方式加载，暂时无法读取账号登录态",
+        }
+
     db = SessionLocal()
     try:
         token = str(_access_token(db) or "").strip()
@@ -175,28 +207,20 @@ def probe() -> dict:
         token = ""
     finally:
         db.close()
-    result["logged_in"] = bool(token)
     if not token:
-        result["ok"] = False
-        result["hint"] = "请先用竹渐账号登录；登录成功后无需其他配置，学情页会直接显示你的 TCN 数据"
-        return result
+        return {
+            "登录状态": "未登录",
+            "TCN 服务": "未检测",
+            "提示": "请先用竹渐账号登录，登录后无需其他设置即可查看 TCN 学情",
+        }
 
     try:
         data = fetch_summary()
     except CloudError as exc:
-        result.update({"ok": False, "error": str(exc)})
-        return result
+        return {"登录状态": "已登录", "TCN 服务": "暂不可用", "提示": _friendly_hint(str(exc))}
 
-    domains = data.get("domain_summary")
-    result.update(
-        {
-            "ok": True,
-            "cloud_kt_ok": True,
-            "domains": len(domains) if isinstance(domains, list) else 0,
-            "total_steps": data.get("total_steps"),
-            "overall_mastery": data.get("overall_mastery"),
-            "global_lvr": data.get("global_lvr"),
-            "lvr_level": data.get("lvr_level"),
-        }
-    )
-    return result
+    return {
+        "登录状态": "已登录",
+        "TCN 服务": "连接正常",
+        "学情概览": _overview_text(data),
+    }
