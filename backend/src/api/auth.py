@@ -472,6 +472,19 @@ async def zhixu_device_session(
     }
 
 
+async def _upstream_register_captcha_enabled(client) -> bool:
+    """云端注册策略是否已启用客户端可完成的人机校验（turnstile / image）。"""
+    try:
+        policy = await client.request("GET", "/auth/register-policy")
+    except Exception:  # noqa: BLE001 - 策略取不到时保守要求本地图形码
+        return False
+    captcha = policy.get("captcha") if isinstance(policy, dict) else None
+    if not isinstance(captcha, dict) or not captcha.get("enabled"):
+        return False
+    provider = str(captcha.get("provider") or "").strip().lower()
+    return provider in ("turnstile", "image")
+
+
 @router.post("/zhixu/register")
 async def zhixu_register(body: auth_schemas.ZhixuRegisterIn):
     """注册 zhixu 账号（注册完前端再调 /zhixu/login）。
@@ -479,8 +492,11 @@ async def zhixu_register(body: auth_schemas.ZhixuRegisterIn):
     本地图形人机验证必须通过；云端 ``register-policy`` 的 provider 凭据继续透传。
     注册成功返回一次性 ``login_ticket``，供前端自动登录时免二次人机验证。
     """
-    _require_human_captcha(body, "register")
     client = _zhixu_client()
+    # 云端 register-policy 已开启人机校验（Turnstile/图形码）时只走云端校验，
+    # 不再叠加本地图形码，避免用户同一注册步骤做两次图形验证。
+    if not await _upstream_register_captcha_enabled(client):
+        _require_human_captcha(body, "register")
     email = (body.email or "").strip()
     try:
         data = await client.register(

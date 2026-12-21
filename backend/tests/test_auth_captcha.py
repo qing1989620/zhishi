@@ -1,4 +1,4 @@
-"""本地图形人机验证：登录 / 注册必须通过；一次一验；注册票据免二次验证。"""
+"""本地选图人机验证：登录 / 注册必须通过；一次一验；注册票据免二次验证。"""
 
 from __future__ import annotations
 
@@ -64,19 +64,33 @@ def _challenge(api, scene="login"):
     resp = api.get(f"/api/v1/auth/captcha?scene={scene}")
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assert data["captcha_id"] and data["image_data_url"].startswith("data:image/")
-    header, payload = data["image_data_url"].split(",", 1)
-    raw = base64.b64decode(payload)
-    if "png" in header:
-        assert raw.startswith(b"\x89PNG")
-    return data["captcha_id"], captcha_service.peek_answer_for_tests(data["captcha_id"])
+    assert data["captcha_id"]
+    assert data["challenge_type"] == "image_select"
+    assert "请选择所有包含" in data["prompt"]
+    assert data["rows"] == 3 and data["columns"] == 3
+    assert len(data["tiles"]) == 9
+    for expected_index, tile in enumerate(data["tiles"]):
+        assert tile["index"] == expected_index
+        assert tile["image_data_url"].startswith("data:image/svg+xml;base64,")
+        raw = base64.b64decode(tile["image_data_url"].split(",", 1)[1]).decode("utf-8")
+        assert raw.startswith("<svg ")
+        assert raw.endswith("</svg>")
+    answer = captcha_service.peek_answer_for_tests(data["captcha_id"])
+    selected = [int(part) for part in answer.split(",") if part]
+    assert 3 <= len(selected) <= 5
+    assert all(0 <= index < 9 for index in selected)
+    return data["captcha_id"], answer
 
 
-def test_captcha_endpoint_returns_png_and_unknown_scene_defaults_login(api):
-    cid, answer = _challenge(api, "login")
-    assert len(answer) == 5
+def test_captcha_endpoint_returns_image_grid_and_unknown_scene_defaults_login(api):
+    api_cid, answer = _challenge(api, "login")
+    assert api_cid and answer
     bad = api.get("/api/v1/auth/captcha?scene=whatever")
     assert bad.status_code == 200 and bad.json()["scene"] == "login"
+
+
+def _challenge_answer_for(captcha_id: str) -> str:
+    return captcha_service.peek_answer_for_tests(captcha_id)
 
 
 def test_login_requires_valid_one_time_captcha(api):
@@ -86,32 +100,26 @@ def test_login_requires_valid_one_time_captcha(api):
     assert "人机验证" in missing.json()["detail"]
 
     cid, answer = _challenge(api, "login")
+    malformed = api.post(
+        "/api/v1/auth/zhixu/login",
+        json={**body, "human_captcha_id": cid, "human_captcha_answer": "abc"},
+    )
+    assert malformed.status_code == 400
+    assert "格式不正确" in malformed.json()["detail"]
+
+    cid_wrong, _answer_wrong = _challenge(api, "login")
     wrong = api.post(
         "/api/v1/auth/zhixu/login",
-        json={**body, "human_captcha_id": cid, "human_captcha_answer": "ZZZZ"},
+        json={**body, "human_captcha_id": cid_wrong, "human_captcha_answer": "0"},
     )
     assert wrong.status_code == 400
-    assert "验证码" in wrong.json()["detail"]
+    assert "选择不正确" in wrong.json()["detail"]
+    # 错误一次后即作废，重放正确答案也不行
     reused = api.post(
         "/api/v1/auth/zhixu/login",
-        json={**body, "human_captcha_id": cid, "human_captcha_answer": answer},
+        json={**body, "human_captcha_id": cid_wrong, "human_captcha_answer": _challenge_answer_for(cid_wrong)},
     )
     assert reused.status_code == 400
-
-    # 大小写写错必须拒绝（区分大小写）
-    for _ in range(20):
-        cid_case, answer_case = _challenge(api, "login")
-        swapped = answer_case.swapcase()
-        if swapped != answer_case:
-            break
-    else:  # pragma: no cover - 全是数字的概率极低
-        swapped = answer_case + "x"
-    case_bad = api.post(
-        "/api/v1/auth/zhixu/login",
-        json={**body, "human_captcha_id": cid_case, "human_captcha_answer": swapped},
-    )
-    assert case_bad.status_code == 400
-    assert "区分大小写" in case_bad.json()["detail"]
 
     cid2, answer2 = _challenge(api, "login")
     ok = api.post(
@@ -150,3 +158,14 @@ def test_register_requires_captcha_and_returns_login_ticket(api):
         json={"username": "new@example.com", "password": "pw123456", "login_ticket": ticket},
     )
     assert replay.status_code == 400
+
+
+def test_register_skips_local_captcha_when_cloud_policy_uses_one(api, monkeypatch):
+    async def _cloud_enabled(*_a, **_k):
+        return True
+
+    monkeypatch.setattr(auth_api, "_upstream_register_captcha_enabled", _cloud_enabled)
+    reg = {"email": "cloud@example.com", "password": "pw123456", "verification_code": "123456"}
+    ok = api.post("/api/v1/auth/zhixu/register", json=reg)
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["login_ticket"]

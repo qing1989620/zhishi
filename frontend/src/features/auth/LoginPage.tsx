@@ -9,7 +9,8 @@ import { useAuth } from "@/context/AuthContext"
 import { AppLogo } from "@/components/layout/AppLogo"
 import { hasFullWidthChars, PasswordField } from "./PasswordField"
 import { accountIdentifierError } from "./accountIdentifier"
-import { HumanCaptcha, type HumanCaptchaValue } from "./HumanCaptcha"
+import { HumanCaptchaDialog } from "./HumanCaptchaDialog"
+import type { HumanCaptchaValue } from "./HumanCaptcha"
 import { LegalDocDialog } from "@/features/legal/LegalDocDialog"
 import type { LegalDoc } from "@/features/legal/LegalDocument"
 import {
@@ -22,6 +23,7 @@ import {
 /**
  * 登录页：使用云端账号登录（邮箱或手机号 + 密码）。
  * 登录成功后由本地后端自动建立本地会话并开启多端云同步。
+ * 人机验证在表单格式校验通过、点击「登录」后才以弹层出现。
  */
 export function LoginPage() {
   const navigate = useNavigate()
@@ -33,8 +35,9 @@ export function LoginPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [zhixu, setZhixu] = useState<ZhixuStatus | null>(null)
-  const [captchaValue, setCaptchaValue] = useState<HumanCaptchaValue>({ id: "", answer: "" })
+  const [captchaOpen, setCaptchaOpen] = useState(false)
   const [captchaReset, setCaptchaReset] = useState(0)
+  const [captchaError, setCaptchaError] = useState("")
   const [legalDoc, setLegalDoc] = useState<LegalDoc | null>(null)
 
   useEffect(() => {
@@ -66,25 +69,34 @@ export function LoginPage() {
     if (hasFullWidthChars(password)) {
       return setError("密码里混入了全角字符，换回半角再试试")
     }
-    if (!captchaValue.id || !captchaValue.answer.trim()) {
-      return setError("请先完成人机验证（输入图中字符）")
-    }
+    // 先校验账号密码格式；填好后再弹出人机验证（不在页面上提前占位）
+    setCaptchaError("")
+    setCaptchaReset((n) => n + 1)
+    setCaptchaOpen(true)
+  }
+
+  const confirmLogin = async (captcha: HumanCaptchaValue) => {
+    if (busy) return
     setBusy(true)
+    setCaptchaError("")
     try {
       // 后端把云端 token 存本地并建立本地会话，登录后 refreshAuth 即可进入应用
       await authApi.zhixuLogin({
-        username: account,
+        username: email.trim(),
         password,
-        human_captcha_id: captchaValue.id,
-        human_captcha_answer: captchaValue.answer.trim(),
+        human_captcha_id: captcha.id,
+        human_captcha_answer: captcha.answer.trim(),
       })
+      setCaptchaOpen(false)
       const phase = await refreshAuth()
       if (phase === "authed") navigate(analytics ?? "/", { replace: true })
-      else setError("登录差一步没连上，再试一次就好")
+      else {
+        setCaptchaOpen(false)
+        setError("登录差一步没连上，再试一次就好")
+      }
     } catch (err) {
-      setError(humanizeError(err, { context: "auth" }).message)
-      // 验证码一次一验：任何失败后都换一张，避免用户拿旧码反复撞
-      setCaptchaValue({ id: "", answer: "" })
+      // 验证码一次一验：失败后旧码已作废，弹层内换一组继续试
+      setCaptchaError(humanizeError(err, { context: "auth" }).message)
       setCaptchaReset((n) => n + 1)
     } finally {
       setBusy(false)
@@ -127,8 +139,6 @@ export function LoginPage() {
             className={AUTH_INPUT_CLASS}
           />
           <PasswordField value={password} onChange={setPassword} placeholder="密码" />
-
-          <HumanCaptcha scene="login" onChange={setCaptchaValue} resetKey={captchaReset} />
 
           <div className="flex justify-end">
             <a
@@ -197,6 +207,23 @@ export function LoginPage() {
           </button>
         </p>
       </div>
+
+      <HumanCaptchaDialog
+        open={captchaOpen}
+        scene="login"
+        title="登录安全验证"
+        description="账号密码填好后，请按提示选择所有符合条件的图片，完成人机验证后即可登录"
+        confirmLabel="验证并登录"
+        busy={busy}
+        error={captchaError}
+        resetKey={captchaReset}
+        onCancel={() => {
+          if (busy) return
+          setCaptchaOpen(false)
+          setCaptchaError("")
+        }}
+        onConfirm={(value) => void confirmLogin(value)}
+      />
       <LegalDocDialog doc={legalDoc} onClose={() => setLegalDoc(null)} />
     </AuthScaffold>
   )

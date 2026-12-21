@@ -52,6 +52,11 @@ def api(db, isolate_login_background, monkeypatch):
     from src.services import captcha as _captcha
 
     monkeypatch.setattr(_captcha, "verify_challenge", lambda *a, **k: (True, ""))
+
+    async def _no_cloud_captcha(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(auth_api, "_upstream_register_captcha_enabled", _no_cloud_captcha)
     app = FastAPI()
     app.include_router(auth_api.router)
 

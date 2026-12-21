@@ -1,57 +1,63 @@
-"""登录 / 注册人机验证（本地图形验证码，区分大小写 + 强干扰）。
+"""登录 / 注册人机验证（本地选图验证码，Steam 风格）。
 
-- 5 位混合大小写字母 + 数字；**严格区分大小写**（输入原样比对，不做 upper/lower）；
-- 随机多字体、随机字号、随机旋转、字符错位/重叠；
-- 渐变噪点底、正弦曲线/弧线/短划线穿字干扰、噪点斑;
-- 图片由服务端生成（PNG，不依赖外部服务），答案不下发；
-- 一次一验：校验后立即作废（无论对错），防重放；5 分钟过期；
-- 校验成功注册后签发一次性 `login_ticket`：注册页自动登录时免去再输一次图形码。
+- 每次随机 3×3 图片九宫格，其中 3~5 张包含目标物体（如「自行车」「公交车」）；
+- 提示「请选择所有包含「XX」的图片」，用户点选所有符合条件的图片后提交；
+- 图片由服务端以 SVG 生成（data URL，不依赖外部服务/字体/网络），目标与干扰图随机组合，
+  同一物体的配色、角度、缩放、翻转也随机变化；
+- 答案（正确图片下标集合）不下发；一次一验，校验后立即作废（无论对错），防重放；5 分钟过期；
+- 校验成功注册后签发一次性 `login_ticket`：注册页自动登录时免去再输一次人机验证。
 """
 
 from __future__ import annotations
 
 import base64
 import hmac
-import io
-import math
-import random
 import secrets
 import threading
 import time
-from functools import lru_cache
 from typing import Any
 
 CAPTCHA_TTL = 300
 TICKET_TTL = 120
 MAX_CHALLENGES = 2000
 MAX_TICKETS = 500
-_CODE_LENGTH = 5
-#: 去掉 0/O/o/1/I/i/L/l 等易混淆字符；保留大小写字母，要求用户区分大小写
-_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+ROWS = 3
+COLUMNS = 3
+TILE_COUNT = ROWS * COLUMNS
+TILE_SIZE = 104
 
 _LOCK = threading.Lock()
 _CHALLENGES: dict[str, dict[str, Any]] = {}
 _TICKETS: dict[str, dict[str, Any]] = {}
-_RNG = random.SystemRandom()
+_RNG = secrets.SystemRandom()
 
-_FONT_CANDIDATES = (
-    "C:/Windows/Fonts/arialbd.ttf",
-    "C:/Windows/Fonts/ariali.ttf",
-    "C:/Windows/Fonts/arial.ttf",
-    "C:/Windows/Fonts/calibrib.ttf",
-    "C:/Windows/Fonts/courbd.ttf",
-    "C:/Windows/Fonts/georgiab.ttf",
-    "C:/Windows/Fonts/timesbd.ttf",
-    "C:/Windows/Fonts/verdanab.ttf",
-    "C:/Windows/Fonts/comicbd.ttf",
-    "C:/Windows/Fonts/segoeuib.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-    "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
+#: 可选目标物体：kind → 中文名称
+_CATEGORIES: dict[str, str] = {
+    "bicycle": "自行车",
+    "bus": "公交车",
+    "car": "小汽车",
+    "traffic_light": "红绿灯",
+    "tree": "树",
+    "boat": "帆船",
+}
+
+_BG_PALETTES: tuple[tuple[str, str], ...] = (
+    ("#e8f2ff", "#cfe2fb"),
+    ("#fff3df", "#ffe0b8"),
+    ("#e9f8ee", "#cdecd8"),
+    ("#f3ecff", "#ded1fb"),
+    ("#fff0f1", "#ffd6da"),
+    ("#eaf7f7", "#c9eaeb"),
+    ("#fdf6e3", "#f3e6bf"),
+    ("#eef1f6", "#d6dde8"),
 )
+
+_BICYCLE_FRAMES = ("#1f6f78", "#c0392b", "#2c3e8f", "#a3541f", "#2f855a", "#6d4c9f")
+_BUS_BODIES = ("#f2b33d", "#ef7d3c", "#4c9f70", "#4a78c2", "#d95d5d")
+_CAR_BODIES = ("#d9534f", "#3f7cc0", "#2e9e8f", "#e0a43a", "#8e6bc9")
+_TREE_LEAVES = ("#3f8f4f", "#2f7d4a", "#5aa45b", "#4b8f3a")
+_BOAT_HULLS = ("#b3543a", "#3d6fa8", "#2f8c7a", "#7a5b9e")
+_DARK = "#24323d"
 
 
 def _cleanup_locked(now: float) -> None:
@@ -63,200 +69,130 @@ def _cleanup_locked(now: float) -> None:
             store.pop(key, None)
 
 
-def _normalize_answer(value: Any) -> str:
-    """去掉空白但**保留大小写**（人机验证严格区分大小写）。"""
-    return "".join(str(value or "").split())
-
-
 def _normalize_email(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
-def _generate_code() -> str:
-    return "".join(secrets.choice(_ALPHABET) for _ in range(_CODE_LENGTH))
-
-
-@lru_cache(maxsize=1)
-def _available_font_paths() -> tuple[str, ...]:
-    import os
-
-    return tuple(path for path in _FONT_CANDIDATES if os.path.isfile(path))
-
-
-@lru_cache(maxsize=64)
-def _font(path: str, size: int):
-    from PIL import ImageFont  # type: ignore
-
-    try:
-        return ImageFont.truetype(path, size)
-    except Exception:  # noqa: BLE001
-        try:
-            return ImageFont.load_default(size=size)
-        except TypeError:
-            return ImageFont.load_default()
-
-
-def _dark_color(lo: int = 20, hi: int = 105) -> tuple[int, int, int]:
-    base = _RNG.randint(lo, hi)
+def _icon_svg(kind: str) -> str:
+    """生成单个物体的 SVG 图形（100×100 坐标系内）。"""
+    dark = _DARK
+    if kind == "bicycle":
+        frame = _RNG.choice(_BICYCLE_FRAMES)
+        return (
+            f'<g fill="none" stroke-linecap="round" stroke-linejoin="round">'
+            f'<circle cx="25" cy="64" r="17" stroke="{dark}" stroke-width="4.4"/>'
+            f'<circle cx="75" cy="64" r="17" stroke="{dark}" stroke-width="4.4"/>'
+            f'<path d="M25 64 L42 37 L62 64 L42 37 M42 37 L68 37 L75 64 M63 37 L68 29 M57 29 H72" '
+            f'stroke="{frame}" stroke-width="4.2"/>'
+            f'<path d="M36 31 H48" stroke="{frame}" stroke-width="5"/>'
+            f'<circle cx="48" cy="64" r="4.5" fill="{frame}" stroke="none"/>'
+            f'<path d="M48 64 L55 74" stroke="{frame}" stroke-width="3"/>'
+            f'<path d="M25 64 L25 50 M25 64 L38 64 M58 51 L69 60" stroke="{dark}" stroke-width="1.1" opacity="0.45"/>'
+            f"</g>"
+        )
+    if kind == "bus":
+        body = _RNG.choice(_BUS_BODIES)
+        glass = "#e9f5fc"
+        return (
+            f'<rect x="12" y="26" width="76" height="45" rx="9" fill="{body}"/>'
+            f'<rect x="19" y="33" width="16" height="14" rx="2.5" fill="{glass}"/>'
+            f'<rect x="39" y="33" width="16" height="14" rx="2.5" fill="{glass}"/>'
+            f'<rect x="59" y="33" width="21" height="14" rx="2.5" fill="{glass}"/>'
+            f'<rect x="44" y="52" width="14" height="19" rx="2.5" fill="{glass}" opacity="0.9"/>'
+            f'<rect x="16" y="55" width="9" height="5" rx="2.5" fill="#fff6c9"/>'
+            f'<circle cx="31" cy="72" r="8.5" fill="{dark}"/><circle cx="31" cy="72" r="3.2" fill="#d7dee2"/>'
+            f'<circle cx="70" cy="72" r="8.5" fill="{dark}"/><circle cx="70" cy="72" r="3.2" fill="#d7dee2"/>'
+        )
+    if kind == "car":
+        body = _RNG.choice(_CAR_BODIES)
+        glass = "#dcecf7"
+        return (
+            f'<path d="M12 60 Q12 52 22 49 L34 46 L42 34 Q45 30 50 30 L61 30 Q67 30 71 36 L78 46 '
+            f'Q88 48 88 58 L88 64 Q88 67 84 67 H16 Q12 67 12 62 Z" fill="{body}"/>'
+            f'<path d="M41 45 L47 35 H58 Q62 35 65 39 L70 45 Z" fill="{glass}"/>'
+            f'<path d="M53 35 V45" stroke="{body}" stroke-width="2" opacity="0.55"/>'
+            f'<rect x="17" y="56" width="9" height="4" rx="2" fill="#fff6c9"/>'
+            f'<circle cx="30" cy="67" r="8.5" fill="{dark}"/><circle cx="30" cy="67" r="3.2" fill="#d7dee2"/>'
+            f'<circle cx="70" cy="67" r="8.5" fill="{dark}"/><circle cx="70" cy="67" r="3.2" fill="#d7dee2"/>'
+        )
+    if kind == "traffic_light":
+        return (
+            f'<rect x="47" y="14" width="6" height="68" rx="3" fill="#60707a"/>'
+            f'<rect x="32" y="80" width="36" height="6" rx="3" fill="#60707a"/>'
+            f'<rect x="37" y="11" width="26" height="60" rx="9" fill="{dark}"/>'
+            f'<circle cx="50" cy="26" r="7.5" fill="#e74c3c"/>'
+            f'<circle cx="50" cy="41" r="7.5" fill="#f4c542"/>'
+            f'<circle cx="50" cy="56" r="7.5" fill="#3dbb6a"/>'
+            f'<circle cx="48" cy="23" r="2" fill="#ffffff" opacity="0.45"/>'
+        )
+    if kind == "tree":
+        leaf = _RNG.choice(_TREE_LEAVES)
+        leaf2 = _RNG.choice(_TREE_LEAVES)
+        while leaf2 == leaf:
+            leaf2 = _RNG.choice(_TREE_LEAVES)
+        trunk = "#8b5a2b"
+        return (
+            f'<rect x="45" y="56" width="10" height="30" rx="3" fill="{trunk}"/>'
+            f'<path d="M50 68 Q43 59 38 58 M50 65 Q58 57 64 57" stroke="{trunk}" stroke-width="3" fill="none" stroke-linecap="round"/>'
+            f'<circle cx="37" cy="49" r="16" fill="{leaf}"/>'
+            f'<circle cx="63" cy="50" r="17" fill="{leaf2}"/>'
+            f'<circle cx="50" cy="32" r="18" fill="{leaf}"/>'
+            f'<circle cx="43" cy="29" r="5" fill="#ffffff" opacity="0.16"/>'
+        )
+    # boat
+    hull = _RNG.choice(_BOAT_HULLS)
+    sail = _RNG.choice(("#f7f5ef", "#f4d58d", "#f2b8b5"))
+    sail2 = _RNG.choice(("#f7f5ef", "#cfe5f4", "#f6e7b0"))
     return (
-        max(0, min(190, base + _RNG.randint(-25, 35))),
-        max(0, min(190, base + _RNG.randint(-25, 30))),
-        max(0, min(200, base + _RNG.randint(-10, 45))),
+        f'<rect x="48" y="18" width="4" height="48" rx="2" fill="{dark}"/>'
+        f'<path d="M54 22 L77 57 H54 Z" fill="{sail}"/>'
+        f'<path d="M44 30 L27 57 H44 Z" fill="{sail2}"/>'
+        f'<path d="M11 65 H89 L76 80 H25 Z" fill="{hull}"/>'
+        f'<path d="M11 86 Q25 81 40 86 T69 86 T94 86" stroke="#6ec3e8" stroke-width="3.2" fill="none" stroke-linecap="round" opacity="0.75"/>'
     )
 
 
-def _render_png(code: str) -> str:
-    """生成强干扰 PNG data URL；Pillow 不可用时退化为 SVG。"""
-    try:
-        from PIL import Image, ImageDraw, ImageFilter  # type: ignore
-
-        width, height = 164, 54
-        # 1) 渐变 + 噪点底
-        base = Image.new("RGB", (width, height))
-        pixels = base.load()
-        top = (_RNG.randint(236, 250), _RNG.randint(232, 247), _RNG.randint(224, 242))
-        bottom = (_RNG.randint(216, 238), _RNG.randint(222, 242), _RNG.randint(226, 246))
-        for y in range(height):
-            ratio = y / max(1, height - 1)
-            row_color = tuple(int(top[i] * (1 - ratio) + bottom[i] * ratio) for i in range(3))
-            for x in range(width):
-                jitter = _RNG.randint(-8, 8)
-                pixels[x, y] = tuple(max(0, min(255, row_color[i] + jitter)) for i in range(3))
-        try:
-            noise = Image.effect_noise((width, height), 46).convert("L")
-            base = Image.blend(base, Image.merge("RGB", (noise, noise, noise)), 0.10)
-        except Exception:  # noqa: BLE001
-            pass
-
-        canvas = base.convert("RGBA")
-        fonts = _available_font_paths()
-
-        # 2) 先铺背景干扰片段（曲线、短划线、斑点、空心弧）
-        bg_draw = ImageDraw.Draw(canvas)
-        for _ in range(5):
-            x0, y0 = _RNG.randint(-10, width), _RNG.randint(-6, height)
-            x1, y1 = x0 + _RNG.randint(-40, 40), y0 + _RNG.randint(-24, 24)
-            bg_draw.line(
-                [(x0, y0), (x1, y1)],
-                fill=(*_dark_color(155, 220), _RNG.randint(80, 145)),
-                width=1,
-            )
-        for _ in range(2):
-            x0, y0 = _RNG.randint(-20, width - 10), _RNG.randint(-16, height - 10)
-            bg_draw.ellipse(
-                (x0, y0, x0 + _RNG.randint(28, 90), y0 + _RNG.randint(18, 50)),
-                outline=(*_dark_color(130, 200), _RNG.randint(70, 125)),
-                width=1,
-            )
-        for _ in range(190):
-            x, y = _RNG.randint(0, width - 1), _RNG.randint(0, height - 1)
-            color = _RNG.choice(
-                (
-                    _dark_color(110, 200),
-                    (250, 250, 248),
-                    (255, 255, 255),
-                )
-            )
-            r = _RNG.choice((0, 0, 1))
-            if r:
-                bg_draw.ellipse((x, y, x + 1, y + 1), fill=color)
-            else:
-                bg_draw.point((x, y), fill=color)
-
-        # 3) 字符逐个绘制：多字体 / 随机字号 / 随机角度 / 阴影 / 错位重叠
-        chars = list(code)
-        slot = (width - 18) / max(1, len(chars))
-        for index, char in enumerate(chars):
-            size = _RNG.randint(31, 43)
-            if fonts:
-                font = _font(_RNG.choice(fonts), size)
-            else:
-                try:
-                    from PIL import ImageFont  # type: ignore
-
-                    font = ImageFont.load_default(size=size)
-                except TypeError:
-                    from PIL import ImageFont  # type: ignore
-
-                    font = ImageFont.load_default()
-            tile = Image.new("RGBA", (110, 110), (0, 0, 0, 0))
-            tile_draw = ImageDraw.Draw(tile)
-            bbox = tile_draw.textbbox((0, 0), char, font=font)
-            tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-            tx = (110 - tw) / 2 - bbox[0]
-            ty = (110 - th) / 2 - bbox[1]
-            shadow = (12, 18, 28, _RNG.randint(75, 130))
-            tile_draw.text((tx + 2, ty + 3), char, font=font, fill=shadow)
-            tile_draw.text((tx, ty), char, font=font, fill=(*_dark_color(15, 110), _RNG.randint(215, 255)))
-            angle = _RNG.uniform(-32, 32)
-            tile = tile.rotate(angle, resample=Image.Resampling.BICUBIC, expand=False)
-            cx = 16 + slot * index + slot / 2 + _RNG.uniform(-4, 4)
-            cy = height / 2 + _RNG.uniform(-7, 7)
-            canvas.alpha_composite(tile, (int(cx - 55), int(cy - 55)))
-
-        # 4) 穿字干扰：正弦波曲线 + 短划线 + 稀疏噪点
-        fg_draw = ImageDraw.Draw(canvas)
-        for wave_index in range(3):
-            amplitude = _RNG.uniform(3.0, 9.0)
-            frequency = _RNG.uniform(0.10, 0.24)
-            phase = _RNG.uniform(0, math.pi * 2)
-            y_mid = _RNG.uniform(10, height - 10)
-            color = (*_dark_color(95, 175), _RNG.randint(120, 170))
-            line_width = _RNG.choice((1, 1, 2))
-            points = []
-            for x in range(-4, width + 5, 3):
-                y = y_mid + amplitude * math.sin(frequency * x + phase) + _RNG.uniform(-1.8, 1.8)
-                points.append((x, y))
-            fg_draw.line(points, fill=color, width=line_width, joint="curve")
-        for _ in range(5):
-            x0, y0 = _RNG.randint(6, width - 20), _RNG.randint(6, height - 10)
-            fg_draw.line(
-                [(x0, y0), (x0 + _RNG.randint(10, 30), y0 + _RNG.randint(-8, 8))],
-                fill=(*_dark_color(100, 170), _RNG.randint(120, 175)),
-                width=1,
-            )
-        for _ in range(55):
-            x, y = _RNG.randint(0, width - 1), _RNG.randint(0, height - 1)
-            fg_draw.point((x, y), fill=(*_dark_color(70, 170), _RNG.randint(110, 190)))
-
-        image = canvas.convert("RGB").filter(ImageFilter.GaussianBlur(radius=0.25))
-        buffer = io.BytesIO()
-        image.save(buffer, format="PNG", optimize=True)
-        return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
-    except Exception:  # noqa: BLE001 - 极端环境无 Pillow 时仍能出题
-        elements = []
-        for i, char in enumerate(code):
-            x = 12 + i * 29 + _RNG.randint(-4, 4)
-            y = 32 + _RNG.randint(-8, 8)
-            angle = _RNG.randint(-30, 30)
-            color = "#%02x%02x%02x" % _dark_color(15, 120)
-            elements.append(
-                f'<text x="{x}" y="{y}" font-size="{_RNG.randint(26, 36)}" '
-                f'font-family="monospace" font-weight="bold" '
-                f'transform="rotate({angle} {x} {y})" fill="{color}">{char}</text>'
-            )
-        lines = []
-        for _ in range(6):
-            lines.append(
-                f'<line x1="{_RNG.randint(0, 164)}" y1="{_RNG.randint(0, 54)}" '
-                f'x2="{_RNG.randint(0, 164)}" y2="{_RNG.randint(0, 54)}" '
-                f'stroke="#{_RNG.randint(0x333333, 0x999999):06x}" stroke-width="{_RNG.choice((1, 2))}"/>'
-            )
-        svg = (
-            '<svg xmlns="http://www.w3.org/2000/svg" width="164" height="54">'
-            '<rect width="164" height="54" fill="#f4f2ec"/>'
-            + "".join(lines)
-            + "".join(elements)
-            + "</svg>"
-        )
-        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+def _render_tile(kind: str) -> str:
+    """渲染一张 104×104 的选图 SVG data URL（随机背景/角度/缩放/翻转）。"""
+    bg_from, bg_to = _RNG.choice(_BG_PALETTES)
+    angle = _RNG.uniform(-9.0, 9.0)
+    scale = _RNG.uniform(0.82, 0.96)
+    flip = -1 if _RNG.random() < 0.45 else 1
+    glow_x = _RNG.randint(8, 92)
+    glow_y = _RNG.randint(8, 92)
+    glow_r = _RNG.randint(24, 40)
+    icon = _icon_svg(kind)
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{TILE_SIZE}" height="{TILE_SIZE}" viewBox="0 0 100 100">'
+        f'<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+        f'<stop offset="0" stop-color="{bg_from}"/><stop offset="1" stop-color="{bg_to}"/>'
+        f"</linearGradient></defs>"
+        f'<rect width="100" height="100" rx="12" fill="url(#bg)"/>'
+        f'<circle cx="{glow_x}" cy="{glow_y}" r="{glow_r}" fill="#ffffff" opacity="0.22"/>'
+        f'<g transform="translate(50 52) rotate({angle:.1f}) scale({flip * scale:.2f} {scale:.2f}) translate(-50 -50)">'
+        f"{icon}</g></svg>"
+    )
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
 
 
 def issue_challenge(scene: str = "login") -> dict:
     scene_value = str(scene or "login").strip().lower()
     if scene_value not in ("login", "register"):
         scene_value = "login"
-    code = _generate_code()
+
+    target_kind = _RNG.choice(list(_CATEGORIES))
+    target_label = _CATEGORIES[target_kind]
+    others = [kind for kind in _CATEGORIES if kind != target_kind]
+    target_count = _RNG.randint(3, 5)
+    kinds = [target_kind] * target_count + [_RNG.choice(others) for _ in range(TILE_COUNT - target_count)]
+    _RNG.shuffle(kinds)
+
+    tiles = [
+        {"index": index, "image_data_url": _render_tile(kind)}
+        for index, kind in enumerate(kinds)
+    ]
+    answer = ",".join(str(index) for index, kind in enumerate(kinds) if kind == target_kind)
+
     captcha_id = secrets.token_urlsafe(24)
     now = time.time()
     with _LOCK:
@@ -265,26 +201,54 @@ def issue_challenge(scene: str = "login") -> dict:
             oldest = min(_CHALLENGES, key=lambda key: float(_CHALLENGES[key].get("expires") or 0))
             _CHALLENGES.pop(oldest, None)
         _CHALLENGES[captcha_id] = {
-            "answer": code,
+            "answer": answer,
             "scene": scene_value,
             "expires": now + CAPTCHA_TTL,
         }
     return {
         "captcha_id": captcha_id,
-        "image_data_url": _render_png(code),
+        "challenge_type": "image_select",
+        "prompt": f"请选择所有包含「{target_label}」的图片",
+        "target": target_label,
+        "tiles": tiles,
+        "rows": ROWS,
+        "columns": COLUMNS,
         "expires_in": CAPTCHA_TTL,
         "scene": scene_value,
-        "case_sensitive": True,
-        "length": _CODE_LENGTH,
     }
 
 
+def _parse_selection(answer: Any) -> tuple[int, ...] | None:
+    """把 ``"0,3,7"`` 解析成排序后的去重下标元组；非法返回 None。"""
+    raw = str(answer or "").strip()
+    if not raw:
+        return None
+    parts = [part for part in raw.replace(" ", "").split(",") if part != ""]
+    if not parts or len(parts) > TILE_COUNT:
+        return None
+    numbers: list[int] = []
+    for part in parts:
+        if not part.isdigit():
+            return None
+        index = int(part)
+        if index < 0 or index >= TILE_COUNT or index in numbers:
+            return None
+        numbers.append(index)
+    return tuple(sorted(numbers))
+
+
+def _canonical_selection(selection: tuple[int, ...]) -> str:
+    return ",".join(str(index) for index in selection)
+
+
 def verify_challenge(captcha_id: str | None, answer: str | None, *, scene: str | None = None) -> tuple[bool, str]:
-    """校验并消费验证码（严格区分大小写）。返回 (ok, 面向用户的错误文案)。"""
+    """校验并消费验证码（一次一验）。返回 (ok, 面向用户的错误文案)。"""
     cid = str(captcha_id or "").strip()
-    text = _normalize_answer(answer)
-    if not cid or not text:
+    if not cid or not str(answer or "").strip():
         return False, "请先完成人机验证"
+    selection = _parse_selection(answer)
+    if selection is None:
+        return False, "人机验证答案格式不正确，请重新选择"
     now = time.time()
     with _LOCK:
         _cleanup_locked(now)
@@ -295,8 +259,9 @@ def verify_challenge(captcha_id: str | None, answer: str | None, *, scene: str |
         return False, "验证码已过期，请刷新后重试"
     if scene and str(item.get("scene") or "") != str(scene):
         return False, "验证码场景不匹配，请刷新后重试"
-    if not hmac.compare_digest(text, str(item.get("answer") or "")):
-        return False, "验证码错误（区分大小写），请重新输入"
+    expected = str(item.get("answer") or "")
+    if not hmac.compare_digest(_canonical_selection(selection), expected):
+        return False, "人机验证选择不正确，请重新选择"
     return True, ""
 
 

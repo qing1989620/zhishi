@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { Link, Navigate, useNavigate } from "react-router-dom"
 import { AlertCircle, CheckCircle2, Loader2, UserPlus } from "lucide-react"
 import { toast } from "sonner"
@@ -11,7 +11,8 @@ import { AppLogo } from "@/components/layout/AppLogo"
 import { hasFullWidthChars, PasswordField } from "./PasswordField"
 import { accountIdentifierError, isPhoneIdentifier } from "./accountIdentifier"
 import { RegisterCaptcha, type CaptchaValue } from "./RegisterCaptcha"
-import { HumanCaptcha, type HumanCaptchaValue } from "./HumanCaptcha"
+import { HumanCaptchaDialog } from "./HumanCaptchaDialog"
+import type { HumanCaptchaValue } from "./HumanCaptcha"
 import { LegalDocDialog } from "@/features/legal/LegalDocDialog"
 import type { LegalDoc } from "@/features/legal/LegalDocument"
 import {
@@ -23,9 +24,23 @@ import {
 
 const RESEND_SECONDS = 60
 
+type RegisterCaptchaMode = "local" | "turnstile" | "image"
+
+/** 统一从后端下发的注册策略推导验证方式（后端已合并本地人机验证要求）。 */
+function resolveCaptchaMode(policy: ZhixuRegisterPolicy | null): RegisterCaptchaMode {
+  const cfg = policy?.captcha
+  const provider = (cfg?.provider || "").trim().toLowerCase()
+  const cloudSupported = Boolean(cfg?.enabled) && (provider === "turnstile" || provider === "image")
+  if (policy?.local_captcha_required === true) return "local"
+  if (policy?.local_captcha_required === false && cloudSupported) {
+    return provider === "turnstile" ? "turnstile" : "image"
+  }
+  return cloudSupported ? (provider === "turnstile" ? "turnstile" : "image") : "local"
+}
+
 /**
  * 注册竹渐云端账号。
- * 流程：发验证码 → 填验证码 + 密码 + 18 岁确认 → 注册 → 自动登录 → 回首页。
+ * 流程：发验证码 → 填验证码 + 密码 + 18 岁确认 → 点注册 → 校验策略并弹出人机验证 → 注册 → 自动登录 → 回首页。
  */
 export function RegisterPage() {
   const navigate = useNavigate()
@@ -43,17 +58,19 @@ export function RegisterPage() {
   const [countdown, setCountdown] = useState(0)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
-  /** 云端注册策略（决定要不要人机校验、用哪种）；拿不到不阻断，交给云端兜底 */
+  /** 云端注册策略（决定要不要人机校验、用哪种）；拿不到时退回本地选图验证 */
   const [policy, setPolicy] = useState<ZhixuRegisterPolicy | null>(null)
   const [policyError, setPolicyError] = useState("")
+  /** 云端人机校验凭据（register-policy 启用 turnstile / image 时使用） */
   const [captchaValue, setCaptchaValue] = useState<CaptchaValue>({})
-  /** 递增即让验证码控件重置（注册失败换一张，防重放） */
+  /** 递增即让弹层里的验证码重置（提交失败换一组/换一张，防重放） */
   const [captchaReset, setCaptchaReset] = useState(0)
-  /** 本地图形人机验证（始终要求，与云端 register-policy 的 captcha 相互独立） */
-  const [humanCaptcha, setHumanCaptcha] = useState<HumanCaptchaValue>({ id: "", answer: "" })
-  const [humanCaptchaReset, setHumanCaptchaReset] = useState(0)
+  /** 人机验证弹层：表单填完点「注册」后才弹出，不在页面上提前占位 */
+  const [captchaOpen, setCaptchaOpen] = useState(false)
+  const [captchaError, setCaptchaError] = useState("")
   /** 协议弹层层：当前查看哪份协议；null = 关闭。不切路由，避免表单被卸载 */
   const [legalDoc, setLegalDoc] = useState<LegalDoc | null>(null)
+  const policyRequestRef = useRef(0)
 
   // 倒计时：每秒减一，归零后按钮恢复可点
   useEffect(() => {
@@ -62,22 +79,29 @@ export function RegisterPage() {
     return () => window.clearTimeout(timer)
   }, [countdown])
 
-  // 注册策略：每次进页面都重新取，不缓存（provider / site_key 都可能被云端换）
-  useEffect(() => {
-    let cancelled = false
-    authApi
-      .zhixuRegisterPolicy()
-      .then((data) => {
-        if (!cancelled) setPolicy(data)
-      })
-      .catch((err) => {
-        if (cancelled) return
+  /** 拉取最新注册策略；用请求序号防止慢响应覆盖新结果。失败返回 null。 */
+  const fetchPolicy = useCallback(async (): Promise<ZhixuRegisterPolicy | null> => {
+    const requestId = ++policyRequestRef.current
+    try {
+      const data = await authApi.zhixuRegisterPolicy()
+      if (requestId === policyRequestRef.current) {
+        setPolicy(data)
+        setPolicyError("")
+      }
+      return data
+    } catch (err) {
+      if (requestId === policyRequestRef.current) {
+        setPolicy(null)
         setPolicyError(humanizeError(err, { context: "auth" }).message)
-      })
-    return () => {
-      cancelled = true
+      }
+      return null
     }
   }, [])
+
+  // 进页面先预取一次（用于提示策略错误），真正提交前还会再拉一次最新策略
+  useEffect(() => {
+    void fetchPolicy()
+  }, [fetchPolicy])
 
   if (!isServerConfigured()) return <Navigate to="/setup" replace />
   if (authPhase === "authed") return <Navigate to="/" replace />
@@ -127,21 +151,50 @@ export function RegisterPage() {
     // 服务端会以 422 ADULT_CONFIRM_REQUIRED 拒绝，前端先拦一次，省一次请求
     if (!adult) return setError("请先确认已年满 18 周岁")
 
-    if (!humanCaptcha.id || !humanCaptcha.answer.trim()) {
-      return setError("请先完成人机验证（输入图中字符）")
+    // 表单都填好后，先拉最新策略（云端可能在两次请求间切换 provider/开关），
+    // 再弹出唯一一次人机验证（本地选图或云端策略，不叠加）。策略失败则回退本地选图。
+    setBusy(true)
+    await fetchPolicy()
+    setBusy(false)
+    setCaptchaError("")
+    setCaptchaValue({})
+    setCaptchaReset((n) => n + 1)
+    setCaptchaOpen(true)
+  }
+
+  // 策略决定这次注册走哪种人机验证；本地/云端互斥，只出现一次图形验证。
+  const captchaMode = resolveCaptchaMode(policy)
+  const useCloudCaptcha = captchaMode !== "local"
+  const cloudCaptchaReady =
+    captchaMode === "turnstile"
+      ? Boolean((captchaValue.token || "").trim())
+      : Boolean((captchaValue.id || "").trim()) && Boolean((captchaValue.answer || "").trim())
+
+  const confirmRegister = async (human: HumanCaptchaValue) => {
+    if (busy) return
+    setCaptchaError("")
+    if (useCloudCaptcha) {
+      if (!cloudCaptchaReady) {
+        setCaptchaError(captchaMode === "turnstile" ? "请先完成人机校验" : "请输入图中的验证码")
+        return
+      }
+    } else if (!human.id || !human.answer.trim()) {
+      setCaptchaError("请先选择所有符合条件的图片完成人机验证")
+      return
     }
 
-    // 人机校验：云端要求就必须过（BUG-20261210-01），不在前端做任何「跳过」
-    const captchaCfg = policy?.captcha
-    const provider = (captchaCfg?.provider || "").toLowerCase()
-    if (captchaCfg?.enabled) {
-      if (provider === "turnstile" && !(captchaValue.token || "").trim()) {
-        return setError("请先完成人机校验（页面下方的校验框）")
-      }
-      if (provider === "image" && !(captchaValue.answer || "").trim()) {
-        return setError("请输入图中的验证码")
-      }
-    }
+    const account = email.trim()
+    const verificationCode = code.trim()
+    const captchaFields = useCloudCaptcha
+      ? {
+          captcha_token: captchaValue.token,
+          captcha_id: captchaValue.id,
+          captcha_answer: captchaValue.answer,
+        }
+      : {
+          human_captcha_id: human.id,
+          human_captcha_answer: human.answer.trim(),
+        }
 
     setBusy(true)
     let registered: { login_ticket?: string } = {}
@@ -153,25 +206,19 @@ export function RegisterPage() {
         confirmed_adult: true,
         agreed_terms: true,
         agreed_privacy: true,
-        captcha_token: captchaValue.token,
-        captcha_id: captchaValue.id,
-        captcha_answer: captchaValue.answer,
-        human_captcha_id: humanCaptcha.id,
-        human_captcha_answer: humanCaptcha.answer.trim(),
+        ...captchaFields,
       })
     } catch (err) {
-      setError(humanizeError(err, { context: "auth" }).message)
-      // 注册失败后凭据可能已消费/过期：换一张，避免用户拿旧码反复撞
-      if (captchaCfg?.enabled) {
-        setCaptchaValue({})
-        setCaptchaReset((n) => n + 1)
-      }
-      setHumanCaptcha({ id: "", answer: "" })
-      setHumanCaptchaReset((n) => n + 1)
+      setCaptchaError(humanizeError(err, { context: "auth" }).message)
+      // 注册失败后凭据可能已消费/过期：换一组；同时重新拉策略，策略变化时弹层自动切换验证方式
+      setCaptchaValue({})
+      setCaptchaReset((n) => n + 1)
       setBusy(false)
+      void fetchPolicy()
       return
     }
 
+    setCaptchaOpen(false)
     // 注册成功 → 自动登录（后端建立本地会话）→ 回首页
     try {
       const loginPayload: { username: string; password: string; login_ticket?: string } = {
@@ -280,17 +327,9 @@ export function RegisterPage() {
             enterKeyHint="go"
           />
 
-          <HumanCaptcha scene="register" onChange={setHumanCaptcha} resetKey={humanCaptchaReset} />
-
-          <RegisterCaptcha
-            captcha={policy?.captcha}
-            onChange={setCaptchaValue}
-            resetKey={captchaReset}
-          />
-
           {policyError && (
             <p className="text-[11px] leading-relaxed text-ink-tertiary">
-              没能读取注册策略（{policyError}），提交时以服务端校验为准。
+              没能读取注册策略（{policyError}），将使用本地选图验证提交。
             </p>
           )}
 
@@ -376,6 +415,38 @@ export function RegisterPage() {
           </Link>
         </p>
       </div>
+
+      <HumanCaptchaDialog
+        open={captchaOpen}
+        scene="register"
+        title="注册安全验证"
+        description={
+          captchaMode === "local"
+            ? "表单已填好，请按提示选择所有符合条件的图片，完成人机验证后即可注册"
+            : captchaMode === "turnstile"
+              ? "表单已填好，请先完成人机校验，验证通过后才会提交注册"
+              : "表单已填好，请输入图中字符完成云端人机验证（不区分大小写）"
+        }
+        confirmLabel="验证并注册"
+        busy={busy}
+        error={captchaError}
+        resetKey={captchaReset}
+        confirmDisabled={useCloudCaptcha ? !cloudCaptchaReady : false}
+        onCancel={() => {
+          if (busy) return
+          setCaptchaOpen(false)
+          setCaptchaError("")
+        }}
+        onConfirm={(value) => void confirmRegister(value)}
+      >
+        {useCloudCaptcha ? (
+          <RegisterCaptcha
+            captcha={policy?.captcha}
+            onChange={setCaptchaValue}
+            resetKey={captchaReset}
+          />
+        ) : undefined}
+      </HumanCaptchaDialog>
       <LegalDocDialog doc={legalDoc} onClose={() => setLegalDoc(null)} />
     </AuthScaffold>
   )
