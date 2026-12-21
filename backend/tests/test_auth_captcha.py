@@ -69,12 +69,16 @@ def _challenge(api, scene="login"):
     assert "请选择所有包含" in data["prompt"]
     assert data["rows"] == 3 and data["columns"] == 3
     assert len(data["tiles"]) == 9
+    seen_images: set[str] = set()
     for expected_index, tile in enumerate(data["tiles"]):
         assert tile["index"] == expected_index
-        assert tile["image_data_url"].startswith("data:image/svg+xml;base64,")
-        raw = base64.b64decode(tile["image_data_url"].split(",", 1)[1]).decode("utf-8")
-        assert raw.startswith("<svg ")
-        assert raw.endswith("</svg>")
+        assert tile["image_data_url"].startswith("data:image/jpeg;base64,")
+        raw = base64.b64decode(tile["image_data_url"].split(",", 1)[1])
+        assert raw.startswith(b"\xff\xd8\xff")
+        assert len(raw) > 1000
+        seen_images.add(tile["image_data_url"])
+    # 同一次九宫格内不重复使用同一张图
+    assert len(seen_images) == 9
     answer = captcha_service.peek_answer_for_tests(data["captcha_id"])
     selected = [int(part) for part in answer.split(",") if part]
     assert 3 <= len(selected) <= 5
