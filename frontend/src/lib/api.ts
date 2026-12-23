@@ -180,10 +180,21 @@ export interface ZhixuLoginResult {
   email?: string
 }
 
-/** GET /api/v1/auth/captcha（本地图形人机验证，登录/注册共用） */
+/** GET /api/v1/auth/captcha（本地选图人机验证，登录/注册共用） */
+export interface AuthCaptchaTile {
+  index: number
+  image_data_url: string
+}
+
 export interface AuthCaptcha {
   captcha_id: string
-  image_data_url: string
+  /** 选图验证（Steam 风格九宫格）：按 prompt 选出所有包含目标物体的图片 */
+  challenge_type?: "image_select"
+  prompt?: string
+  target?: string
+  tiles?: AuthCaptchaTile[]
+  rows?: number
+  columns?: number
   expires_in?: number
   scene?: string
 }
@@ -206,6 +217,8 @@ export interface ZhixuRegisterPolicy {
     site_key?: string | null
     [key: string]: unknown
   } | null
+  /** 后端合并后的统一策略：本次注册是否必须通过本地选图人机验证 */
+  local_captcha_required?: boolean
   invite_code_required?: boolean
   blocked_email_domains?: string[]
   [key: string]: unknown

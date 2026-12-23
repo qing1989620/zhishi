@@ -35,6 +35,8 @@ if FRONTEND_DIST.is_dir() and (FRONTEND_DIST / "index.html").is_file():
 datas.append((str(BACKEND / "official_plugins"), "official_plugins"))
 # 内置插件目录里的 plugin.json 和词表 json 都是运行时资源
 datas.append((str(BACKEND / "src" / "plugins" / "builtin"), "src/plugins/builtin"))
+# 登录/注册人机验证的实拍图素材（验证码服务运行时从 _MEIPASS 读取）
+datas.append((str(BACKEND / "src" / "services" / "captcha_assets"), "src/services/captcha_assets"))
 
 binaries = []
 

@@ -6,17 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { LoginPage } from "./LoginPage"
 
 /**
- * 登录页的**移动端**行为防回归。
- *
- * 这页是手机上的第一屏，但它的坑全都不是"看渲染对不对"能发现的：
- *  - iOS 在 <16px 的输入框聚焦时会**自动放大页面**（且不还原）；
- *  - 移动键盘默认首字母大写 / 自动纠错 → 邮箱被改成 Wangchuri 之类；
- *  - viewport-fit=cover 下不给安全区，logo 顶到刘海、按钮压在手势条上；
- *  - 固定高度 + 父级居中，软键盘弹出时按钮被盖住且**滚不到**。
- * 所以这里直接断言类名/属性/内联样式。
- *
- * 注意：这个分支**只用云端（zhixu）账号**，本地账号由后端在云端登录后
- * 自动创建（`_ensure_local_user`），页面不再提供「新建本地账号」。
+ * 登录页（移动端 / 云端账号：邮箱或手机号 + 密码）。
+ * 人机验证为填表后弹出的选图九宫格，不在首屏提前出现。
  */
 const refreshAuthMock = vi.fn()
 const zhixuStatusMock = vi.fn()
@@ -39,6 +30,20 @@ vi.mock("@/context/AuthContext", () => ({
   }),
 }))
 
+const LOGIN_CAPTCHA = {
+  captcha_id: "cap-login",
+  challenge_type: "image_select",
+  prompt: "请选择所有包含「自行车」的图片",
+  target: "自行车",
+  tiles: Array.from({ length: 9 }, (_, index) => ({
+    index,
+    image_data_url: "data:image/svg+xml;base64,PHN2Zy8+",
+  })),
+  rows: 3,
+  columns: 3,
+  expires_in: 300,
+}
+
 function renderLogin() {
   return render(
     <MemoryRouter initialEntries={["/login"]}>
@@ -51,13 +56,27 @@ function renderLogin() {
   )
 }
 
+async function openLoginDialog(opts: { account?: string; password?: string } = {}) {
+  const user = userEvent.setup()
+  await user.type(screen.getByPlaceholderText("邮箱或手机号"), opts.account ?? "a@b.com")
+  await user.type(screen.getByPlaceholderText("密码"), opts.password ?? "test1234")
+  const loginButton = screen.getByRole("button", { name: "登录" })
+  await user.click(loginButton)
+  const dialog = await screen.findByRole("dialog", { name: "登录安全验证" })
+  return { user, loginButton, dialog }
+}
+
+async function selectLoginTile(user: ReturnType<typeof userEvent.setup>, name = "图片 1") {
+  await user.click(await screen.findByRole("button", { name }))
+}
+
 describe("登录页（移动端 / 云端账号）", () => {
   beforeEach(() => {
     refreshAuthMock.mockReset()
     zhixuStatusMock.mockReset()
     zhixuLoginMock.mockReset()
     captchaMock.mockReset()
-    captchaMock.mockResolvedValue({ captcha_id: "cap-login", image_data_url: "data:image/png;base64,AA==", expires_in: 300 })
+    captchaMock.mockResolvedValue(LOGIN_CAPTCHA)
     zhixuStatusMock.mockResolvedValue({
       configured: true,
       base_url: "http://127.0.0.1:8765",
@@ -80,14 +99,14 @@ describe("登录页（移动端 / 云端账号）", () => {
     expect(screen.getByPlaceholderText("密码").className).toMatch(/h-12/)
   })
 
-  it("邮箱不自动大写 / 不自动纠错；用对自动填充与回车键", () => {
+  it("账号不自动大写 / 不自动纠错；用对自动填充与回车键", () => {
     renderLogin()
-    const email = screen.getByPlaceholderText("邮箱或手机号")
-    expect(email).toHaveAttribute("autocapitalize", "none")
-    expect(email).toHaveAttribute("autocorrect", "off")
-    expect(email).toHaveAttribute("spellcheck", "false")
-    expect(email).toHaveAttribute("autocomplete", "username")
-    expect(email).toHaveAttribute("enterkeyhint", "next")
+    const account = screen.getByPlaceholderText("邮箱或手机号")
+    expect(account).toHaveAttribute("autocapitalize", "none")
+    expect(account).toHaveAttribute("autocorrect", "off")
+    expect(account).toHaveAttribute("spellcheck", "false")
+    expect(account).toHaveAttribute("autocomplete", "username")
+    expect(account).toHaveAttribute("enterkeyhint", "next")
 
     const password = screen.getByPlaceholderText("密码")
     expect(password).toHaveAttribute("autocomplete", "current-password")
@@ -96,7 +115,6 @@ describe("登录页（移动端 / 云端账号）", () => {
 
   it("容器是 dvh + 滚动 + 安全区，键盘弹出时按钮还能滚到", () => {
     const { container } = renderLogin()
-    // AuthScaffold 的根节点：min-h-[100dvh] + overflow-y-auto + 安全区内边距
     const shell = container.firstElementChild as HTMLElement | null
     expect(shell).not.toBeNull()
     expect(shell?.className).toMatch(/min-h-full/)
@@ -122,7 +140,7 @@ describe("登录页（移动端 / 云端账号）", () => {
     await waitFor(() => expect(zhixuStatusMock).toHaveBeenCalledTimes(1))
   })
 
-  it("后端未配置云端服务时仅显示轻提示；有邮箱 + 密码 + 注册入口", async () => {
+  it("后端未配置云端服务时仅显示轻提示；有账号 + 密码 + 注册入口", async () => {
     zhixuStatusMock.mockResolvedValue({
       configured: false,
       base_url: "",
@@ -136,124 +154,127 @@ describe("登录页（移动端 / 云端账号）", () => {
     expect(await screen.findByText(/云端服务暂未配置/)).toBeInTheDocument()
   })
 
-  it("云端登录：调 zhixuLogin（邮箱当用户名 + 人机验证凭据）+ refreshAuth → 回首页", async () => {
+  it("打开登录页不提前出现人机验证；填完账号密码点击登录后才弹层", async () => {
     renderLogin()
-    await waitFor(() => expect(screen.getByAltText("图形验证码")).toBeInTheDocument())
-    await userEvent.type(screen.getByPlaceholderText("邮箱或手机号"), "a@b.com")
-    await userEvent.type(screen.getByPlaceholderText("密码"), "test1234")
-    await userEvent.type(screen.getByPlaceholderText("请输入图中字符（区分大小写）"), "AbCd")
-    await userEvent.click(screen.getByRole("button", { name: "登录" }))
+    expect(screen.queryByRole("group", { name: "选图人机验证" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "图片 1" })).toBeNull()
+    expect(captchaMock).not.toHaveBeenCalled()
+
+    const { user } = await openLoginDialog()
+    expect(await screen.findByText("请选择所有包含「自行车」的图片")).toBeInTheDocument()
+    expect(screen.getByRole("group", { name: "选图人机验证" })).toBeInTheDocument()
+    expect(screen.getAllByRole("button", { name: /^图片 \d+$/ })).toHaveLength(9)
+    expect(captchaMock).toHaveBeenCalledTimes(1)
+    expect(zhixuLoginMock).not.toHaveBeenCalled()
+    // 打开弹层时焦点进入弹层
+    expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true)
+    await user.keyboard("{Escape}")
+  })
+
+  it("云端登录：弹层内选图 → 调 zhixuLogin（邮箱当用户名 + 选中下标凭据）+ refreshAuth → 回首页", async () => {
+    renderLogin()
+    const { user } = await openLoginDialog()
+    await selectLoginTile(user, "图片 3")
+    await selectLoginTile(user, "图片 1")
+    await user.click(screen.getByRole("button", { name: "验证并登录" }))
+
     await waitFor(() =>
       expect(zhixuLoginMock).toHaveBeenCalledWith({
         username: "a@b.com",
         password: "test1234",
         human_captcha_id: "cap-login",
-        human_captcha_answer: "AbCd",
+        human_captcha_answer: "0,2",
       }),
     )
     await waitFor(() => expect(screen.getByText("首页")).toBeTruthy())
   })
 
-  it("没填人机验证时提示并且不发登录请求", async () => {
+  it("手机号 + 密码可登录：以 11 位手机号作为 username 发给云端", async () => {
     renderLogin()
-    await waitFor(() => expect(screen.getByAltText("图形验证码")).toBeInTheDocument())
-    await userEvent.type(screen.getByPlaceholderText("邮箱或手机号"), "a@b.com")
-    await userEvent.type(screen.getByPlaceholderText("密码"), "test1234")
-    await userEvent.click(screen.getByRole("button", { name: "登录" }))
-    await waitFor(() => expect(screen.getByText("请先完成人机验证（输入图中字符）")).toBeTruthy())
+    const { user } = await openLoginDialog({ account: "13800138000", password: "test1234" })
+    await selectLoginTile(user)
+    await user.click(screen.getByRole("button", { name: "验证并登录" }))
+    await waitFor(() =>
+      expect(zhixuLoginMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          username: "13800138000",
+          password: "test1234",
+          human_captcha_id: "cap-login",
+        }),
+      ),
+    )
+  })
+
+  it("没选任何图片时不能确认，也不发登录请求", async () => {
+    renderLogin()
+    await openLoginDialog()
+    await screen.findByRole("button", { name: "图片 1" })
+    expect(screen.getByRole("button", { name: "验证并登录" })).toBeDisabled()
     expect(zhixuLoginMock).not.toHaveBeenCalled()
   })
 
-  it("云端登录失败：错误信息就地显示，不跳转", async () => {
+  it("云端登录失败：错误信息在弹层内显示，不跳转；旧题作废并重新出题", async () => {
     zhixuLoginMock.mockRejectedValue(new Error("邮箱或密码错误"))
     renderLogin()
-    await waitFor(() => expect(screen.getByAltText("图形验证码")).toBeInTheDocument())
-    await userEvent.type(screen.getByPlaceholderText("邮箱或手机号"), "a@b.com")
-    await userEvent.type(screen.getByPlaceholderText("密码"), "bad")
-    await userEvent.type(screen.getByPlaceholderText("请输入图中字符（区分大小写）"), "AbCd")
-    await userEvent.click(screen.getByRole("button", { name: "登录" }))
+    const { user } = await openLoginDialog({ password: "bad" })
+    await selectLoginTile(user)
+    await user.click(screen.getByRole("button", { name: "验证并登录" }))
+
     await waitFor(() => expect(screen.getByText("邮箱或密码错误")).toBeTruthy())
+    expect(screen.getByRole("dialog", { name: "登录安全验证" })).toBeInTheDocument()
+    await waitFor(() => expect(captchaMock).toHaveBeenCalledTimes(2))
     expect(screen.queryByText("首页")).toBeNull()
   })
 
-  it("手机号 + 密码可登录：以 11 位手机号作为 username 发给云端", async () => {
-    zhixuLoginMock.mockResolvedValue({ ok: true })
+  it("位数不对的纯数字手机号：提示 11 位，不弹人机验证也不发请求", async () => {
+    const user = userEvent.setup()
     renderLogin()
-    await waitFor(() => expect(screen.getByAltText("图形验证码")).toBeInTheDocument())
-    await userEvent.type(screen.getByPlaceholderText("邮箱或手机号"), "13800138000")
-    await userEvent.type(screen.getByPlaceholderText("密码"), "test1234")
-    await userEvent.type(screen.getByPlaceholderText("请输入图中字符（区分大小写）"), "AbCd")
-    await userEvent.click(screen.getByRole("button", { name: "登录" }))
-    await waitFor(() =>
-      expect(zhixuLoginMock).toHaveBeenCalledWith(
-        expect.objectContaining({ username: "13800138000", password: "test1234" }),
-      ),
-    )
-  })
-
-  it("位数不对的纯数字手机号：提示 11 位，不发请求", async () => {
-    renderLogin()
-    await userEvent.type(screen.getByPlaceholderText("邮箱或手机号"), "1380013")
-    await userEvent.type(screen.getByPlaceholderText("密码"), "test1234")
-    await userEvent.click(screen.getByRole("button", { name: "登录" }))
+    await user.type(screen.getByPlaceholderText("邮箱或手机号"), "1380013")
+    await user.type(screen.getByPlaceholderText("密码"), "test1234")
+    await user.click(screen.getByRole("button", { name: "登录" }))
     await waitFor(() => expect(screen.getByText("请输入 11 位手机号")).toBeTruthy())
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(captchaMock).not.toHaveBeenCalled()
     expect(zhixuLoginMock).not.toHaveBeenCalled()
   })
 
-  it("手机号 + 密码可登录：以 11 位手机号作为 username 发给云端", async () => {
-    zhixuLoginMock.mockResolvedValue({ ok: true })
+  it("账号格式不对时不弹人机验证、不发请求", async () => {
+    const user = userEvent.setup()
     renderLogin()
-    await waitFor(() => expect(screen.getByAltText("图形验证码")).toBeInTheDocument())
-    await userEvent.type(screen.getByPlaceholderText("邮箱或手机号"), "13800138000")
-    await userEvent.type(screen.getByPlaceholderText("密码"), "test1234")
-    await userEvent.type(screen.getByPlaceholderText("请输入图中字符（区分大小写）"), "AbCd")
-    await userEvent.click(screen.getByRole("button", { name: "登录" }))
-    await waitFor(() =>
-      expect(zhixuLoginMock).toHaveBeenCalledWith(
-        expect.objectContaining({ username: "13800138000", password: "test1234" }),
-      ),
-    )
-  })
-
-  it("位数不对的纯数字手机号：提示 11 位，不发请求", async () => {
-    renderLogin()
-    await userEvent.type(screen.getByPlaceholderText("邮箱或手机号"), "1380013")
-    await userEvent.type(screen.getByPlaceholderText("密码"), "test1234")
-    await userEvent.click(screen.getByRole("button", { name: "登录" }))
-    await waitFor(() => expect(screen.getByText("请输入 11 位手机号")).toBeTruthy())
-    expect(zhixuLoginMock).not.toHaveBeenCalled()
-  })
-
-  it("手机号 + 密码可登录：以 11 位手机号作为 username 发给云端", async () => {
-    zhixuLoginMock.mockResolvedValue({ ok: true })
-    renderLogin()
-    await waitFor(() => expect(screen.getByAltText("图形验证码")).toBeInTheDocument())
-    await userEvent.type(screen.getByPlaceholderText("邮箱或手机号"), "13800138000")
-    await userEvent.type(screen.getByPlaceholderText("密码"), "test1234")
-    await userEvent.type(screen.getByPlaceholderText("请输入图中字符（区分大小写）"), "AbCd")
-    await userEvent.click(screen.getByRole("button", { name: "登录" }))
-    await waitFor(() =>
-      expect(zhixuLoginMock).toHaveBeenCalledWith(
-        expect.objectContaining({ username: "13800138000", password: "test1234" }),
-      ),
-    )
-  })
-
-  it("位数不对的纯数字手机号：提示 11 位，不发请求", async () => {
-    renderLogin()
-    await userEvent.type(screen.getByPlaceholderText("邮箱或手机号"), "1380013")
-    await userEvent.type(screen.getByPlaceholderText("密码"), "test1234")
-    await userEvent.click(screen.getByRole("button", { name: "登录" }))
-    await waitFor(() => expect(screen.getByText("请输入 11 位手机号")).toBeTruthy())
-    expect(zhixuLoginMock).not.toHaveBeenCalled()
-  })
-
-  it("邮箱格式不对时不发请求", async () => {
-    renderLogin()
-    await userEvent.type(screen.getByPlaceholderText("邮箱或手机号"), "not-an-email")
-    await userEvent.type(screen.getByPlaceholderText("密码"), "test1234")
-    await userEvent.click(screen.getByRole("button", { name: "登录" }))
+    await user.type(screen.getByPlaceholderText("邮箱或手机号"), "not-an-email")
+    await user.type(screen.getByPlaceholderText("密码"), "test1234")
+    await user.click(screen.getByRole("button", { name: "登录" }))
     await waitFor(() => expect(screen.getByText("请输入完整的邮箱地址或 11 位手机号")).toBeTruthy())
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(captchaMock).not.toHaveBeenCalled()
+    expect(zhixuLoginMock).not.toHaveBeenCalled()
+  })
+
+  it("弹层键盘操作与焦点恢复：Tab 在弹层内循环、Enter 选图，Escape 关闭后焦点回到登录按钮且保留表单", async () => {
+    renderLogin()
+    const { user, loginButton } = await openLoginDialog()
+    const tile = await screen.findByRole("button", { name: "图片 1" })
+
+    // 键盘选图
+    tile.focus()
+    await user.keyboard("{Enter}")
+    expect(tile).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByRole("button", { name: "验证并登录" })).toBeEnabled()
+
+    // Tab 焦点陷阱：最后一个可聚焦按钮 Tab 后回到弹层第一个按钮
+    const confirmButton = screen.getByRole("button", { name: "验证并登录" })
+    confirmButton.focus()
+    await user.tab()
+    expect(screen.getByRole("button", { name: "关闭人机验证" })).toHaveFocus()
+    await user.tab({ shift: true })
+    expect(confirmButton).toHaveFocus()
+
+    // Escape 关闭并恢复触发按钮焦点，表单值保留
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    await waitFor(() => expect(loginButton).toHaveFocus())
+    expect(screen.getByPlaceholderText("邮箱或手机号")).toHaveValue("a@b.com")
+    expect(screen.getByPlaceholderText("密码")).toHaveValue("test1234")
     expect(zhixuLoginMock).not.toHaveBeenCalled()
   })
 })
