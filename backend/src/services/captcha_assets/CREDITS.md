@@ -2,6 +2,8 @@
 
 本目录下图片均来自 Openverse（检索条件：CC0 / Public Domain Mark），已统一裁剪为 256×256、压缩为渐进式 JPEG，仅用于本地人机验证选题。CC0 / Public Domain Mark 素材可自由使用，以下仍列出来源与作者以便追溯。
 
+> 多标签复核：每张图的可见物体标签记录在同目录 `labels.json`（例如 `tree/parking1.jpg` 同时标记 `tree` 与 `car`，`traffic_light/perth1.jpg` 标记 `traffic_light`、`bus`、`car`、`tree`）。出题时干扰图必须不含目标标签，避免用户按题意选中却被判错；后续替换图片时请同步更新 `labels.json`。
+
 | 分类 | 文件 | 标题 | 作者 | 许可 | 来源 |
 | --- | --- | --- | --- | --- | --- |
 | bicycle | red_bicycle.jpg | The Red Bicycle. | Bernard Spragg | CC0 | https://live.staticflickr.com/3954/15655615295_3a46e83728_b.jpg |

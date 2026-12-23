@@ -53,10 +53,6 @@ export function HumanCaptchaDialog({
   const panelRef = useRef<HTMLDivElement | null>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
 
-  useEffect(() => {
-    if (!open) setValue({ id: "", answer: "" })
-  }, [open, resetKey])
-
   // 打开时记录触发元素并把焦点移入弹层；关闭时把焦点还给触发按钮。
   useEffect(() => {
     if (!open) return
@@ -78,6 +74,7 @@ export function HumanCaptchaDialog({
       if (event.key === "Escape") {
         if (!busy) {
           event.preventDefault()
+          setValue({ id: "", answer: "" })
           onCancel()
         }
         return
@@ -121,6 +118,12 @@ export function HumanCaptchaDialog({
     ? !confirmDisabled && !busy
     : Boolean(value.id) && Boolean(value.answer.trim()) && !busy
 
+  const handleCancel = () => {
+    if (busy) return
+    setValue({ id: "", answer: "" })
+    onCancel()
+  }
+
   return (
     <div
       className="fixed inset-0 z-[100] flex items-end justify-center bg-ink-primary/40 backdrop-blur-[2px] sm:items-center sm:p-4"
@@ -128,7 +131,7 @@ export function HumanCaptchaDialog({
       aria-modal="true"
       aria-label={title}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onCancel()
+        if (event.target === event.currentTarget) handleCancel()
       }}
     >
       <div
@@ -147,7 +150,7 @@ export function HumanCaptchaDialog({
           <button
             type="button"
             aria-label="关闭人机验证"
-            onClick={onCancel}
+            onClick={handleCancel}
             disabled={busy}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-soft transition-colors hover:bg-hover-soft hover:text-ink-primary disabled:opacity-40"
           >
@@ -178,7 +181,7 @@ export function HumanCaptchaDialog({
         <div className="mt-4 flex gap-2">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={handleCancel}
             disabled={busy}
             className={cn(
               AUTH_BUTTON_CLASS,
@@ -189,7 +192,12 @@ export function HumanCaptchaDialog({
           </button>
           <button
             type="button"
-            onClick={() => ready && onConfirm({ id: value.id, answer: value.answer.trim() })}
+            onClick={() => {
+              if (!ready) return
+              const submitted = { id: value.id, answer: value.answer.trim() }
+              onConfirm(submitted)
+              setValue({ id: "", answer: "" })
+            }}
             disabled={!ready}
             className={cn(
               AUTH_BUTTON_CLASS,
