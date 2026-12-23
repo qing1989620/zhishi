@@ -25,14 +25,14 @@
   "car/village_cars.jpg": ["car", "tree"],
   "car/waterfront.jpg": ["car", "tree"],
 
-  "traffic_light/antalya.jpg": ["traffic_light", "tree"],
+  "traffic_light/antalya.jpg": ["traffic_light", "tree", "car"],
   "traffic_light/light_2602.jpg": ["traffic_light", "tree"],
   "traffic_light/lights_2767.jpg": ["traffic_light"],
   "traffic_light/lights_294066.jpg": ["traffic_light"],
   "traffic_light/perth1.jpg": ["traffic_light", "bus", "car", "tree"],
   "traffic_light/perth2.jpg": ["traffic_light", "car", "tree"],
-  "traffic_light/signal_us101.jpg": ["traffic_light", "tree"],
-  "traffic_light/temporary.jpg": ["traffic_light"],
+  "traffic_light/signal_us101.jpg": ["traffic_light", "tree", "car"],
+  "traffic_light/temporary.jpg": ["traffic_light", "car"],
 
   "tree/frozen_pdx.jpg": ["tree"],
   "tree/gnarled.jpg": ["tree", "car"],
