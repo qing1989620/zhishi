@@ -1615,18 +1615,47 @@ export type MineruSettings = {
   install_dir?: string
 }
 
-/** LLM 配置视图：登录了 zhixu 就是 gateway（云端网关），否则是 tina_env（本地配置） */
+/** 内置可直连模型目录项（价格仅展示，以供应商账单为准） */
+export type LlmModelOption = {
+  id: string
+  provider_id: string
+  provider_name: string
+  model_id: string
+  label: string
+  base_url: string
+  context_window?: number
+  max_output?: number
+  modalities?: string[]
+  pricing?: {
+    currency?: string
+    input?: number
+    output?: number
+    cache_hit?: number
+    note?: string
+    [key: string]: unknown
+  }
+  tags?: string[]
+  recommended?: boolean
+}
+
+/** LLM 配置视图：默认走云端网关；可切换为直连模型 API（mode=direct） */
 export type LlmSettings = {
   api_key: string
   api_key_set: boolean
   base_url: string
   model_name: string
   env_path: string
-  provider?: "gateway" | "tina_env"
+  provider?: "gateway" | "tina_env" | "direct"
   gateway_ready?: boolean
   gateway_email?: string | null
   local_key_set?: boolean
   ocr_via_gateway?: boolean
+  /** 模型来源：默认 gateway；direct=直连供应商 API */
+  mode?: "gateway" | "direct"
+  provider_id?: string
+  provider_name?: string
+  direct_ready?: boolean
+  models?: LlmModelOption[]
 }
 
 /** 扫描件解析现在走哪条路 */
@@ -1644,11 +1673,19 @@ export type MineruInstallStatus = {
 }
 
 export const systemApi = {
-  /** LLM 配置：登录了 zhixu 走云端网关（provider=gateway），否则读 tina.env */
+  /** LLM 配置：默认云端网关，可切直连模型 API */
   getLlm() {
     return request<LlmSettings>("GET", "/api/v1/system/llm")
   },
-  putLlm(data: { api_key?: string; base_url?: string; model_name?: string; ocr_via_gateway?: boolean }) {
+  putLlm(data: {
+    mode?: "gateway" | "direct"
+    provider_id?: string
+    model_id?: string
+    api_key?: string
+    base_url?: string
+    model_name?: string
+    ocr_via_gateway?: boolean
+  }) {
     return request<LlmSettings>("PUT", "/api/v1/system/llm", data)
   },
 

@@ -390,6 +390,41 @@ class _GuardedGatewayMultimodalAPI(_GatewayStreamGuard, _GatewayMultimodalAPI):
     """带旧网关流式兜底的多模态客户端。"""
 
 
+class _DirectRequest:
+    """直连第三方 OpenAI 兼容 API 的请求基类。
+
+    与网关客户端共用默认 ``max_tokens`` 与 ``reasoning_content`` 回传补全，
+    但**不注入**竹渐网关的短效 Key / ``X-Device-Id`` 请求头/钩子，避免
+    已登录账号时把直连请求的 Authorization 覆盖成网关 Key。
+    """
+
+    def __init__(self, *args, default_max_tokens: int | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._default_max_tokens = default_max_tokens
+
+    def _prepare_payload(self, *args, **kwargs) -> dict:
+        payload = super()._prepare_payload(*args, **kwargs)  # type: ignore[misc]
+        if self._default_max_tokens is not None and payload.get("max_tokens") is None:
+            payload["max_tokens"] = self._default_max_tokens
+        return payload
+
+    async def apredict_stream(self, **kwargs):
+        _ensure_reasoning_field(kwargs.get("messages"))
+        return await super().apredict_stream(**kwargs)
+
+    async def apredict_no_stream(self, **kwargs):
+        _ensure_reasoning_field(kwargs.get("messages"))
+        return await super().apredict_no_stream(**kwargs)
+
+
+class _DirectBaseAPI(_DirectRequest, BaseAPI):
+    """直连供应商的文本客户端（不带竹渐网关头/钩子）。"""
+
+
+class _DirectMultimodalAPI(_DirectRequest, BaseMultimodalAPI):
+    """直连供应商的多模态客户端（不带竹渐网关头/钩子）。"""
+
+
 def create_llm(
     model: str | None = None,
     env_path: str | None = None,
@@ -416,32 +451,39 @@ def create_llm(
         env = env_path
 
     try:
-        from ..services.gateway import resolve_llm_config
+        from ..services import gateway, llm_models
 
-        api_key, base_url, gw_model = resolve_llm_config()
+        direct_mode = llm_models.is_direct_mode()
+        api_key, base_url, gw_model = gateway.resolve_llm_config()
     except Exception:  # noqa: BLE001 - 凭据读取失败时统一报告 LLM_NOT_READY
-        logger.warning("解析云端 LLM 网关凭据失败", exc_info=True)
+        logger.warning("解析 LLM 凭据失败", exc_info=True)
+        direct_mode = False
         api_key, base_url, gw_model = "", "", ""
 
     if not api_key or not base_url:
-        raise AppError(
-            "未登录或短效网关 Key 未就绪：AI 功能暂不可用，请重新登录云端账号",
-            status_code=503,
-            code="LLM_NOT_READY",
+        message = (
+            "直连模型配置不完整：请前往 设置 → 模型配置 选择模型并填写 API Key"
+            if direct_mode
+            else "未登录或短效网关 Key 未就绪：AI 功能暂不可用，请重新登录云端账号"
         )
+        raise AppError(message, status_code=503, code="LLM_NOT_READY")
     model = model or gw_model or None
-    logger.debug("LLM 走云端网关：%s（model=%s）", base_url, model)
 
     if max_tokens is not None and (
         isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens <= 0
     ):
         raise ValueError("max_tokens 必须为正整数")
 
-    guard = _gateway_stream_guard_enabled()
-    if multimodal:
-        cls = _GuardedGatewayMultimodalAPI if guard else _GatewayMultimodalAPI
+    if direct_mode:
+        logger.debug("LLM 走直连模型 API：%s（model=%s）", base_url, model)
+        cls = _DirectMultimodalAPI if multimodal else _DirectBaseAPI
     else:
-        cls = _GuardedGatewayBaseAPI if guard else _GatewayBaseAPI
+        logger.debug("LLM 走云端网关：%s（model=%s）", base_url, model)
+        guard = _gateway_stream_guard_enabled()
+        if multimodal:
+            cls = _GuardedGatewayMultimodalAPI if guard else _GatewayMultimodalAPI
+        else:
+            cls = _GuardedGatewayBaseAPI if guard else _GatewayBaseAPI
     return cls(
         model=model,
         env_path=env if os.path.isfile(env) else None,

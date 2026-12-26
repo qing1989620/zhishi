@@ -1179,15 +1179,16 @@ class ChatService:
             else:
                 user_content = ""
         if not kickoff:
-            # 先确认网关凭据可用，再写用户消息；否则会留下「有提问没回复」的脏历史。
+            # 先确认 LLM 凭据可用（云端网关或直连模型），再写用户消息；
+            # 否则会留下「有提问没回复」的脏历史。
             try:
-                from .gateway import gateway_credentials
+                from .gateway import llm_config_ready, llm_not_ready_message
 
-                if gateway_credentials(db) is None:
+                if not llm_config_ready(db):
                     from ..core.errors import AppError
 
                     raise AppError(
-                        "未登录或短效网关 Key 未就绪：AI 功能暂不可用，请重新登录云端账号",
+                        llm_not_ready_message(),
                         status_code=503,
                         code="LLM_NOT_READY",
                     )

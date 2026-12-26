@@ -805,7 +805,7 @@ Electron 桌面壳 / 浏览器 / Android APK（Chaquopy 内嵌后端 + WebView�
 
 - 前端 `SettingsPage`：外观（主题等 localStorage）、个人信息、Tina 风格、学习强度、任务偏好、模型（LLM）、云端同步、MinerU、数据与系统；
 - 配置接口：`GET/PUT /system/llm`、`GET/PUT /system/mineru`、`GET /system/ocr`、`GET /system/plugins`、`GET /system/mineru/install/status`、`POST /system/mineru/install`、`/system/mineru/release`；
-- LLM 的 `api_key/base_url/model_name` 由 `PUT /system/llm` 写 `tina.env`（作为备用配置/展示，运行期凭据**不回退**它）；`ocr_via_gateway`、MinerU 设置写 `config.yml`，由 `core/config.py` 管理并立即生效；实际模型/Key 走 zhixu 网关；
+- 默认 LLM 走 zhixu 云端网关（登录领短效 Key）；`GET/PUT /system/llm` 额外支持 `mode=direct` 切换为内置供应商直连（前 5 个同价位推荐模型：GLM-5.3-Flash / Qwen3.8-Flash / Doubao-Seed-2.1-Lite / 混元 Hy4 Flash / MiniMax-M3.1-Flash，另含 DeepSeek-Flash 基准）。直连时 `LLM_MODE=direct / LLM_PROVIDER / LLM_API_KEY / BASE_URL / MODEL_NAME` 写本机 `tina.env`（Key 只回显脱敏值，不上传云端；直连费用不扣积分）；未显式 `mode=direct` 时旧 `tina.env` 字段不会改变网关路由。`ocr_via_gateway`、MinerU 设置仍写 `config.yml`，由 `core/config.py` 管理并立即生效；
 - 云端同步区块读 `/auth/zhixu/status`、`/sync/status`；可看当前账号/上次同步/待同步；
 - `数据与系统` 提供提示词查看（`/system/prompts`；技能列表走 `/plugins-ui/skills`）、本地后端地址、云端地址、连接状态；
 - MinerU 区块选择 `ocr_via_gateway`（默认开），本地 MinerU 可一键安装/释放（后台 `system.py` 调 `mineru_service`）；

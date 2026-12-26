@@ -123,23 +123,49 @@ class MineruSettingsUpdate(BaseModel):
 # 旧接口兼容视图保留。
 
 
+class LlmModelOption(BaseModel):
+    """内置可选模型（仅展示价格/规格，不用于计费）。"""
+
+    id: str
+    provider_id: str
+    provider_name: str
+    model_id: str
+    label: str
+    base_url: str
+    context_window: int = 0
+    max_output: int = 0
+    modalities: list[str] = Field(default_factory=list)
+    pricing: dict[str, object] = Field(default_factory=dict)
+    tags: list[str] = Field(default_factory=list)
+    recommended: bool = False
+
+
 class LlmSettingsOut(BaseModel):
     api_key: str = ""  # 打码后的（sk-****abcd）
     api_key_set: bool = False
     base_url: str = ""
     model_name: str = ""
     env_path: str = ""
-    # 路由状态：gateway=云端网关就绪；tina_env=旧接口兼容视图（运行时不会自动回退 tina.env）
-    provider: Literal["gateway", "tina_env"] = "tina_env"
+    # 路由状态：gateway=云端网关就绪；tina_env=旧接口兼容视图；direct=直连供应商 API
+    provider: Literal["gateway", "tina_env", "direct"] = "tina_env"
     gateway_ready: bool = False
     gateway_email: Optional[str] = None
     # 旧配置视图：tina.env 里是否残留本地 key（仅兼容展示，运行时不生效）
     local_key_set: bool = False
     # 扫描件是否用云端 OCR（网关）—— 和 MinerU 设置里的是同一个开关
     ocr_via_gateway: bool = True
+    # 模型来源：默认云端网关；用户可切换直连模型 API
+    mode: Literal["gateway", "direct"] = "gateway"
+    provider_id: str = ""
+    provider_name: str = ""
+    direct_ready: bool = False
+    models: list[LlmModelOption] = Field(default_factory=list)
 
 
 class LlmSettingsUpdate(BaseModel):
+    mode: Optional[Literal["gateway", "direct"]] = None
+    provider_id: Optional[str] = None
+    model_id: Optional[str] = None
     api_key: Optional[str] = None
     base_url: Optional[str] = None
     model_name: Optional[str] = None
@@ -162,13 +188,52 @@ def _write_tina_env(updates: dict) -> None:
 
 
 def _llm_out(db: Optional[Session] = None) -> LlmSettingsOut:
-    """LLM 配置视图：网关就绪时显示云端网关（key 脱敏），否则返回旧接口兼容的 tina.env 视图。"""
-    from ..services import gateway
+    """LLM 配置视图。
 
+    - 网关模式：显示云端网关（短效 Key 脱敏）；未登录时保留旧 tina.env 兼容视图；
+    - 直连模式：显示本地保存的供应商模型/Base URL/脱敏 Key，并附带可选模型目录。
+    """
+    from ..services import gateway, llm_models
+
+    env = tina_env.read_env()
     status = gateway.gateway_status(db)
+    catalog = [LlmModelOption(**item) for item in llm_models.model_catalog()]
+    mode = llm_models.current_mode(env)
+    if mode == "direct":
+        key = str(env.get("LLM_API_KEY") or tina_env.llm_key(env) or "").strip()
+        base_url = str(env.get("BASE_URL") or "").strip()
+        model_name = str(env.get("MODEL_NAME") or "").strip()
+        provider_id = str(env.get("LLM_PROVIDER") or "").strip().lower()
+        matched = llm_models.find_model_for_config(base_url, model_name, provider_id)
+        if matched is not None:
+            provider_id = str(matched["provider_id"])
+            provider_name = str(matched["provider_name"])
+        else:
+            provider_name = next(
+                (str(item["provider_name"]) for item in catalog if item.provider_id == provider_id),
+                "自定义模型" if model_name else "",
+            )
+        return LlmSettingsOut(
+            api_key=_mask_key(key),
+            api_key_set=bool(key),
+            base_url=base_url,
+            model_name=model_name,
+            env_path=str(tina_env.env_path()),
+            provider="direct",
+            gateway_ready=bool(status["active"]),
+            gateway_email=status["email"],
+            local_key_set=bool(status["has_local_key"]),
+            ocr_via_gateway=bool(status["ocr_via_gateway"]),
+            mode="direct",
+            provider_id=provider_id,
+            provider_name=provider_name,
+            direct_ready=bool(key and base_url and model_name),
+            models=catalog,
+        )
+
     return LlmSettingsOut(
-        api_key=status["api_key"] or _mask_key(tina_env.llm_key()),
-        api_key_set=bool(status["api_key"] or tina_env.llm_key()),
+        api_key=status["api_key"] or _mask_key(tina_env.llm_key(env)),
+        api_key_set=bool(status["api_key"] or tina_env.llm_key(env)),
         base_url=status["base_url"],
         model_name=status["model"],
         env_path=str(tina_env.env_path()),
@@ -177,6 +242,11 @@ def _llm_out(db: Optional[Session] = None) -> LlmSettingsOut:
         gateway_email=status["email"],
         local_key_set=bool(status["has_local_key"]),
         ocr_via_gateway=bool(status["ocr_via_gateway"]),
+        mode="gateway",
+        provider_id="gateway",
+        provider_name="竹渐云端网关",
+        direct_ready=bool(llm_models.direct_credentials(env)),
+        models=catalog,
     )
 
 
@@ -223,27 +293,79 @@ def get_llm_settings(db: Session = Depends(get_db)) -> LlmSettingsOut:
 def put_llm_settings(
     body: LlmSettingsUpdate, db: Session = Depends(get_db)
 ) -> LlmSettingsOut:
-    """保存 LLM 兼容配置。
+    """保存模型来源与配置。
 
-    - ``api_key`` / ``base_url`` / ``model_name`` 仅写入旧版 ``tina.env``（兼容保留；
-      运行时 LLM 固定走云端网关，不会自动回退 ``tina.env``）
-    - ``ocr_via_gateway`` 写进 ``config.yml``（扫描件是否优先走网关 OCR）
+    - ``mode=gateway``：切回竹渐云端网关（默认）；
+    - ``mode=direct``：选择内置模型目录中的模型并保存供应商 API Key / Base URL /
+      模型名到本机 ``tina.env``；切换供应商时必须填写新的 API Key；
+    - 不带 ``mode`` 的旧请求：保留原来的 ``api_key/base_url/model_name`` 兼容写入；
+    - ``ocr_via_gateway`` 仍写进 ``config.yml``（扫描件是否优先走网关 OCR）。
     """
+    from ..services import llm_models
+
     updates: dict = {}
     data = (
         body.model_dump(exclude_unset=True)
         if hasattr(body, "model_dump")
         else body.dict(exclude_unset=True)
     )
-    if "api_key" in data and data["api_key"] is not None:
-        key = str(data["api_key"]).strip()
-        # 传空串表示"不改"（前端回显的是打码值，用户没动它就别覆盖真 key）
-        if key and "****" not in key:
-            updates["LLM_API_KEY"] = key
-    if "base_url" in data and data["base_url"] is not None:
-        updates["BASE_URL"] = str(data["base_url"]).strip().rstrip("/")
-    if "model_name" in data and data["model_name"] is not None:
-        updates["MODEL_NAME"] = str(data["model_name"]).strip()
+    env_before = tina_env.read_env()
+    mode = data.get("mode")
+
+    if mode == "direct":
+        provider_id = (
+            str(data.get("provider_id") or "").strip().lower()
+            or str(env_before.get("LLM_PROVIDER") or "").strip().lower()
+        )
+        model_id = (
+            str(data.get("model_id") or "").strip()
+            or str(env_before.get("MODEL_NAME") or "").strip()
+        )
+        if not model_id:
+            raise AppError("请先选择要使用的直连模型", status_code=400, code="LLM_MODEL_REQUIRED")
+        model = llm_models.find_model(model_id, provider_id or None)
+        if model is None:
+            raise AppError(
+                "不支持的模型或供应商，请重新选择", status_code=400, code="LLM_MODEL_UNSUPPORTED"
+            )
+        raw_key = str(data.get("api_key") or "").strip()
+        if raw_key and "****" in raw_key:
+            raw_key = ""
+        existing_key = str(env_before.get("LLM_API_KEY") or "").strip()
+        existing_provider = str(env_before.get("LLM_PROVIDER") or "").strip().lower()
+        if not raw_key:
+            if existing_key and existing_provider == str(model["provider_id"]):
+                raw_key = existing_key
+            elif existing_key:
+                raise AppError(
+                    "切换模型供应商需要重新填写 API Key",
+                    status_code=400,
+                    code="LLM_API_KEY_REQUIRED",
+                )
+            else:
+                raise AppError("直连模型需要填写 API Key", status_code=400, code="LLM_API_KEY_REQUIRED")
+        updates.update(
+            {
+                "LLM_MODE": "direct",
+                "LLM_PROVIDER": str(model["provider_id"]),
+                "LLM_API_KEY": raw_key,
+                "BASE_URL": str(model["base_url"]),
+                "MODEL_NAME": str(model["model_id"]),
+            }
+        )
+    else:
+        if mode == "gateway":
+            updates["LLM_MODE"] = "gateway"
+        # 旧字段兼容写入（直连模式下由目录决定 base_url 与模型名，忽略旧字段）
+        if "api_key" in data and data["api_key"] is not None:
+            key = str(data["api_key"]).strip()
+            # 传空串表示"不改"（前端回显的是打码值，用户没动它就别覆盖真 key）
+            if key and "****" not in key:
+                updates["LLM_API_KEY"] = key
+        if "base_url" in data and data["base_url"] is not None:
+            updates["BASE_URL"] = str(data["base_url"]).strip().rstrip("/")
+        if "model_name" in data and data["model_name"] is not None:
+            updates["MODEL_NAME"] = str(data["model_name"]).strip()
 
     if updates:
         try:

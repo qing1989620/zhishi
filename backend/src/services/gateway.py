@@ -125,11 +125,37 @@ def gateway_credentials(db: Optional[Session] = None) -> Optional[tuple[str, str
 
 
 def resolve_llm_config(db: Optional[Session] = None) -> tuple[str, str, str]:
-    """读取自动续期的云端网关凭据，凭据未就绪时返回空配置。"""
+    """解析当前生效的 LLM 配置。
+
+    - 默认走云端网关：读取自动续期的短效凭据；
+    - 显式切换为直连模式（``tina.env`` 的 ``LLM_MODE=direct``）时，使用本地
+      保存的供应商 API Key / Base URL / 模型名；
+    - 任一模式凭据不完整都返回空配置，由 ``create_llm`` 统一报 LLM_NOT_READY。
+    """
+    from . import llm_models
+
+    env = tina_env.read_env()
+    if llm_models.is_direct_mode(env):
+        return llm_models.direct_credentials(env) or ("", "", "")
     creds = gateway_credentials(db)
     if creds is not None:
         return creds[0], creds[1], config.gateway_model
     return "", "", ""
+
+
+def llm_config_ready(db: Optional[Session] = None) -> bool:
+    """当前 LLM 配置（云端网关或直连模型）是否可用。"""
+    api_key, base_url, model = resolve_llm_config(db)
+    return bool(api_key and base_url and model)
+
+
+def llm_not_ready_message() -> str:
+    """按当前模式给出可执行的未就绪提示。"""
+    from . import llm_models
+
+    if llm_models.is_direct_mode():
+        return "直连模型配置不完整：请前往 设置 → 模型配置 选择模型并填写 API Key"
+    return "未登录或短效网关 Key 未就绪：AI 功能暂不可用，请重新登录云端账号"
 
 
 def gateway_status(db: Optional[Session] = None) -> dict:

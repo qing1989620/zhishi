@@ -10,6 +10,7 @@ const zhixuSyncStatusMock = vi.fn()
 const zhixuSyncMock = vi.fn()
 const pointsMock = vi.fn()
 const getLlmMock = vi.fn()
+const putLlmMock = vi.fn()
 const toastSuccessMock = vi.fn()
 const toastErrorMock = vi.fn()
 const getProfileMock = vi.fn()
@@ -47,6 +48,7 @@ vi.mock("@/lib/api", () => ({
   systemApi: {
     getPlugins: async () => ({ builtin: [], external: [] }),
     getLlm: () => getLlmMock(),
+    putLlm: (...args: unknown[]) => putLlmMock(...args),
     getMineru: () => Promise.reject(new Error("未就绪")),
     putMineru: () => Promise.resolve({}),
     installMineru: () => Promise.resolve({ state: "idle", log: [] }),
@@ -74,6 +76,7 @@ describe("设置页 · 云端同步卡片", () => {
   beforeEach(() => {
     getProfileMock.mockReset().mockResolvedValue({ nickname: "Tina", role: "", goal: null })
     getLlmMock.mockReset().mockResolvedValue({ provider: "tina_env", env_path: "/tmp/tina.env" })
+    putLlmMock.mockReset()
     pointsMock.mockReset().mockResolvedValue({ balance: 0, available: 0, frozen_amount: 0, display_balance: 0 })
     putGoalMock.mockReset().mockResolvedValue({})
     zhixuStatusMock.mockReset()
@@ -253,5 +256,197 @@ describe("设置页 · 云端同步卡片", () => {
     const lightBtn = screen.getByRole("button", { name: "浅色" })
     expect(lightBtn.parentElement?.className).toContain("self-start")
     expect(lightBtn.parentElement?.className).toContain("w-fit")
+  })
+})
+
+const LLM_MODELS = [
+  {
+    id: "zhipu:glm-5.3-flash",
+    provider_id: "zhipu",
+    provider_name: "智谱 BigModel",
+    model_id: "glm-5.3-flash",
+    label: "GLM-5.3-Flash",
+    base_url: "https://open.bigmodel.cn/api/paas/v4",
+    context_window: 1000000,
+    pricing: { currency: "CNY", input: 0.8, output: 2.8, note: "限时 5 折约 0.4 / 1.4 元" },
+    tags: ["首选"],
+    recommended: true,
+  },
+  {
+    id: "qwen:qwen3.8-flash",
+    provider_id: "qwen",
+    provider_name: "阿里云百炼",
+    model_id: "qwen3.8-flash",
+    label: "Qwen3.8-Flash",
+    base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    context_window: 1000000,
+    pricing: { currency: "CNY", input: 0.96, output: 3.24, note: "活动价约 0.8 / 2.7 元" },
+    tags: [],
+    recommended: false,
+  },
+  {
+    id: "deepseek:deepseek-flash",
+    provider_id: "deepseek",
+    provider_name: "DeepSeek 官方",
+    model_id: "deepseek-flash",
+    label: "DeepSeek-Flash（基准）",
+    base_url: "https://api.deepseek.com/v1",
+    context_window: 1000000,
+    pricing: { currency: "CNY", input: 1, output: 4, note: "空闲价" },
+    tags: ["基准"],
+    recommended: false,
+  },
+]
+
+const GATEWAY_LLM = {
+  provider: "gateway",
+  mode: "gateway",
+  provider_id: "gateway",
+  provider_name: "竹渐云端网关",
+  model_name: "deepseek-flash",
+  base_url: "https://gw.zhixu.test/v1",
+  api_key: "sk-zhixu****1234",
+  api_key_set: true,
+  gateway_ready: true,
+  env_path: "/tmp/tina.env",
+  models: LLM_MODELS,
+}
+
+const DIRECT_LLM = {
+  ...GATEWAY_LLM,
+  provider: "direct",
+  mode: "direct",
+  provider_id: "zhipu",
+  provider_name: "智谱 BigModel",
+  model_name: "glm-5.3-flash",
+  base_url: "https://open.bigmodel.cn/api/paas/v4",
+  api_key: "sk-z****1234",
+  api_key_set: true,
+  direct_ready: true,
+}
+
+describe("设置页 · 内置模型切换", () => {
+  beforeEach(() => {
+    getProfileMock.mockReset().mockResolvedValue({ nickname: "Tina", role: "", goal: null })
+    pointsMock.mockReset().mockResolvedValue({ balance: 0, available: 0, frozen_amount: 0, display_balance: 0 })
+    putGoalMock.mockReset().mockResolvedValue({})
+    zhixuStatusMock.mockReset().mockResolvedValue({
+      configured: true,
+      base_url: "http://127.0.0.1:8765",
+      logged_in: true,
+      email: "me@example.com",
+    })
+    zhixuSyncStatusMock.mockReset().mockResolvedValue({ pending: 0, last_pull_at: null, last_push_at: null })
+    zhixuSyncMock.mockReset()
+    toastSuccessMock.mockReset()
+    toastErrorMock.mockReset()
+    getLlmMock.mockReset()
+    putLlmMock.mockReset()
+  })
+
+  it("默认网关模式下可切换为直连模型并保存", async () => {
+    getLlmMock.mockResolvedValue(GATEWAY_LLM)
+    putLlmMock.mockResolvedValue({
+      ...GATEWAY_LLM,
+      provider: "direct",
+      mode: "direct",
+      provider_id: "qwen",
+      provider_name: "阿里云百炼",
+      model_name: "qwen3.8-flash",
+      base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      api_key: "sk-q****1234",
+      api_key_set: true,
+      direct_ready: true,
+    })
+    const user = userEvent.setup()
+    renderSettings()
+    await user.click(await screen.findByRole("button", { name: "高级与开发者选项" }))
+    expect(await screen.findByText("deepseek-flash")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "直连模型 API" }))
+    const select = await screen.findByLabelText("选择模型")
+    expect(select).toHaveValue("deepseek:deepseek-flash")
+    await user.selectOptions(select, "qwen:qwen3.8-flash")
+    expect(await screen.findByText(/参考价：输入 ¥0.96 \/ 输出 ¥3.24/)).toBeInTheDocument()
+    expect(screen.getByText(/dashscope\.aliyuncs\.com\/compatible-mode\/v1/)).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText("模型 API Key"), "sk-qwen-test-1234")
+    await user.click(screen.getByRole("button", { name: "保存并切换" }))
+
+    await waitFor(() =>
+      expect(putLlmMock).toHaveBeenCalledWith({
+        mode: "direct",
+        provider_id: "qwen",
+        model_id: "qwen3.8-flash",
+        api_key: "sk-qwen-test-1234",
+      }),
+    )
+    expect(toastSuccessMock).toHaveBeenCalledWith("已切换到 阿里云百炼 · Qwen3.8-Flash")
+    expect(await screen.findByText(/当前使用直连模型/)).toBeInTheDocument()
+  })
+
+  it("直连切换供应商必须重新填写 API Key", async () => {
+    getLlmMock.mockResolvedValue(DIRECT_LLM)
+    const user = userEvent.setup()
+    renderSettings()
+    await user.click(await screen.findByRole("button", { name: "高级与开发者选项" }))
+    expect(await screen.findByText(/当前使用直连模型/)).toBeInTheDocument()
+
+    const select = await screen.findByLabelText("选择模型")
+    expect(select).toHaveValue("zhipu:glm-5.3-flash")
+    await user.selectOptions(select, "qwen:qwen3.8-flash")
+    await user.click(screen.getByRole("button", { name: "保存并切换" }))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("请填写该模型的 API Key"))
+    expect(putLlmMock).not.toHaveBeenCalled()
+
+    putLlmMock.mockResolvedValue({
+      ...DIRECT_LLM,
+      provider_id: "qwen",
+      provider_name: "阿里云百炼",
+      model_name: "qwen3.8-flash",
+      base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    })
+    await user.type(screen.getByLabelText("模型 API Key"), "sk-qwen-new-1234")
+    await user.click(screen.getByRole("button", { name: "保存并切换" }))
+    await waitFor(() =>
+      expect(putLlmMock).toHaveBeenCalledWith({
+        mode: "direct",
+        provider_id: "qwen",
+        model_id: "qwen3.8-flash",
+        api_key: "sk-qwen-new-1234",
+      }),
+    )
+  })
+
+  it("直连模式可切回云端网关", async () => {
+    getLlmMock.mockResolvedValue(DIRECT_LLM)
+    putLlmMock.mockResolvedValue({
+      ...GATEWAY_LLM,
+      provider: "gateway",
+      mode: "gateway",
+    })
+    const user = userEvent.setup()
+    renderSettings()
+    await user.click(await screen.findByRole("button", { name: "高级与开发者选项" }))
+    expect(await screen.findByText(/当前使用直连模型/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "竹渐云端网关" }))
+    await user.click(screen.getByRole("button", { name: "保存并切回云端网关" }))
+    await waitFor(() => expect(putLlmMock).toHaveBeenCalledWith({ mode: "gateway" }))
+    expect(toastSuccessMock).toHaveBeenCalledWith("已切换为竹渐云端网关")
+    expect(await screen.findByText("deepseek-flash")).toBeInTheDocument()
+  })
+
+  it("保存直连模型失败时 toast 报错并保留原配置", async () => {
+    getLlmMock.mockResolvedValue(DIRECT_LLM)
+    putLlmMock.mockRejectedValue(new Error("写入 tina.env 失败"))
+    const user = userEvent.setup()
+    renderSettings()
+    await user.click(await screen.findByRole("button", { name: "高级与开发者选项" }))
+    await screen.findByLabelText("选择模型")
+    await user.click(screen.getByRole("button", { name: "保存并切换" }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("写入 tina.env 失败"))
+    expect(screen.getByText(/当前使用直连模型/)).toBeInTheDocument()
   })
 })
